@@ -62,6 +62,13 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize
 | **关闭窗口（红色圆点）** | 仅收起到右下角托盘继续运行；彻底退出请右键托盘 →「退出并恢复窗口」 |
 | **`CClbj.exe --settings`** | 命令行参数：启动时直接打开主设置面板 |
 
+## macOS 版本（Beta）
+
+仓库同时提供了原生 **Swift + AppKit** 菜单栏版本（位于 [`macos/`](macos/README.md)），采用 macOS 原生 `NSVisualEffectView` 磨砂玻璃与 Carbon 全局热键，**零第三方依赖、无需辅助功能权限**即可隐藏指定应用。
+
+- 由 GitHub Actions [`Build macOS App`](https://github.com/jiabirc6/CClbj/actions/workflows/macos.yml) 在 `macos-latest` 上自动编译打包为 `CClbj-macOS.zip`（`CClbj.app`）。
+- 作者手头暂无 Mac 真机实测，欢迎 Mac 用户体验后提 Issue / PR！
+
 ## 配置文件说明
 
 首次保存后会在程序同目录生成：

@@ -1,0 +1,33 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'macos/**'
+      - 'assets/icon.png'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build CClbj.app
+        run: |
+          chmod +x macos/build.sh
+          ./macos/build.sh
+          ls -la macos/CClbj.app/Contents/MacOS/
+
+      - name: Package CClbj-macOS.zip
+        run: |
+          cd macos
+          zip -r ../CClbj-macOS.zip CClbj.app
+
+      - name: Upload macOS build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CClbj-macOS
+          path: CClbj-macOS.zip
