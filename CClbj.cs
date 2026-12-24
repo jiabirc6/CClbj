@@ -123,14 +123,16 @@ namespace MiniBossKey
     {
         private const int SaltSize = 16;
         private const int HashSize = 32;
-        private const int Iterations = 10000;
+        public const int LegacyIterations = 10000;
+        public const int CurrentIterations = 100000;
 
-        public static void HashPassword(string password, out string saltBase64, out string hashBase64)
+        public static void HashPassword(string password, out string saltBase64, out string hashBase64, out int iterations)
         {
+            iterations = CurrentIterations;
             byte[] salt = new byte[SaltSize];
             using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
                 rng.GetBytes(salt);
-            using (Rfc2898DeriveBytes pbkdf2 = new Rfc2898DeriveBytes(password, salt, Iterations))
+            using (Rfc2898DeriveBytes pbkdf2 = new Rfc2898DeriveBytes(password, salt, iterations))
             {
                 byte[] hash = pbkdf2.GetBytes(HashSize);
                 saltBase64 = Convert.ToBase64String(salt);
@@ -138,15 +140,16 @@ namespace MiniBossKey
             }
         }
 
-        public static bool VerifyPassword(string password, string saltBase64, string hashBase64)
+        public static bool VerifyPassword(string password, string saltBase64, string hashBase64, int iterations)
         {
             if (string.IsNullOrEmpty(saltBase64) || string.IsNullOrEmpty(hashBase64))
                 return false;
+            int rounds = iterations > 0 ? iterations : LegacyIterations;
             try
             {
                 byte[] salt = Convert.FromBase64String(saltBase64);
                 byte[] expected = Convert.FromBase64String(hashBase64);
-                using (Rfc2898DeriveBytes pbkdf2 = new Rfc2898DeriveBytes(password ?? string.Empty, salt, Iterations))
+                using (Rfc2898DeriveBytes pbkdf2 = new Rfc2898DeriveBytes(password ?? string.Empty, salt, rounds))
                 {
                     byte[] actual = pbkdf2.GetBytes(expected.Length);
                     int diff = actual.Length ^ expected.Length;
@@ -178,6 +181,7 @@ namespace MiniBossKey
         [DataMember] public bool RequirePassword { get; set; }
         [DataMember] public string PasswordSalt { get; set; }
         [DataMember] public string PasswordHash { get; set; }
+        [DataMember] public int PasswordIterations { get; set; }
         [DataMember] public bool StartWithWindows { get; set; }
 
         public static AppConfig CreateDefault()
@@ -191,6 +195,7 @@ namespace MiniBossKey
             cfg.RequirePassword = false;
             cfg.PasswordSalt = string.Empty;
             cfg.PasswordHash = string.Empty;
+            cfg.PasswordIterations = Crypto.CurrentIterations;
             cfg.StartWithWindows = false;
             return cfg;
         }
@@ -204,6 +209,8 @@ namespace MiniBossKey
             if (AutoLockMinutes > 120) AutoLockMinutes = 120;
             if (PasswordSalt == null) PasswordSalt = string.Empty;
             if (PasswordHash == null) PasswordHash = string.Empty;
+            // Keep existing configs without PasswordIterations compatible with legacy 10,000 rounds
+            if (PasswordIterations <= 0) PasswordIterations = Crypto.LegacyIterations;
         }
 
         public bool HasPassword()
@@ -282,8 +289,11 @@ namespace MiniBossKey
                 ser.WriteObject(ms, obj);
                 File.WriteAllBytes(tmp, ms.ToArray());
             }
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
+            // Atomic replacement so a failure/power loss never destroys the existing file
+            if (File.Exists(path))
+                File.Replace(tmp, path, null);
+            else
+                File.Move(tmp, path);
         }
 
         private static T LoadJson<T>(string path) where T : class
@@ -492,14 +502,17 @@ namespace MiniBossKey
             return false;
         }
 
-        public static int HideMatchingWindows(List<RuleItem> rules, List<HiddenEntry> hidden)
+        public static int HideMatchingWindows(List<RuleItem> rules, List<HiddenEntry> hidden, out List<string> blockedProcesses)
         {
+            blockedProcesses = new List<string>();
             if (rules == null || rules.Count == 0) return 0;
 
             HashSet<long> alreadyHidden = new HashSet<long>();
             for (int i = 0; i < hidden.Count; i++) alreadyHidden.Add(hidden[i].Hwnd);
+            HashSet<string> blockedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             int newlyHidden = 0;
+            bool stateChanged = false;
             Dictionary<uint, string> procCache = new Dictionary<uint, string>();
 
             Native.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
@@ -525,6 +538,12 @@ namespace MiniBossKey
                 if (MatchesAnyRule(info, rules))
                 {
                     Native.ShowWindow(hWnd, Native.SW_HIDE);
+                    // Verify UIPI actually allowed hiding the window
+                    if (Native.IsWindowVisible(hWnd))
+                    {
+                        blockedSet.Add(pname);
+                        return true;
+                    }
                     long key = hWnd.ToInt64();
                     if (!alreadyHidden.Contains(key))
                     {
@@ -536,13 +555,15 @@ namespace MiniBossKey
                         entry.HiddenAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                         hidden.Add(entry);
                         alreadyHidden.Add(key);
+                        stateChanged = true;
                     }
                     newlyHidden++;
                 }
                 return true;
             }, IntPtr.Zero);
 
-            if (newlyHidden > 0) Storage.SaveHiddenState(hidden);
+            if (blockedSet.Count > 0) blockedProcesses.AddRange(blockedSet);
+            if (stateChanged) Storage.SaveHiddenState(hidden);
             return newlyHidden;
         }
 
@@ -591,9 +612,37 @@ namespace MiniBossKey
         public static readonly Color ScrollThumb = Color.FromArgb(88, 60, 60, 67);
         public static readonly Color ScrollThumbHover = Color.FromArgb(140, 60, 60, 67);
 
+        private static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>();
+        private static Icon _cachedAppIcon;
+        private static bool _appIconLoaded;
+
+        public static Icon AppIcon
+        {
+            get
+            {
+                if (!_appIconLoaded)
+                {
+                    _appIconLoaded = true;
+                    try { _cachedAppIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+                    catch { _cachedAppIcon = null; }
+                }
+                return _cachedAppIcon;
+            }
+        }
+
         public static Font MakeFont(float size, FontStyle style)
         {
-            return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+            string key = size.ToString("0.##") + "|" + ((int)style).ToString();
+            lock (FontCache)
+            {
+                Font f;
+                if (!FontCache.TryGetValue(key, out f))
+                {
+                    f = new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+                    FontCache[key] = f;
+                }
+                return f;
+            }
         }
 
         public static GraphicsPath RoundedRect(RectangleF rect, float radius)
@@ -750,8 +799,8 @@ namespace MiniBossKey
                 IntPtr hIcon = bmp.GetHicon();
                 try
                 {
-                    Icon tmp = Icon.FromHandle(hIcon);
-                    return (Icon)tmp.Clone();
+                    using (Icon tmp = Icon.FromHandle(hIcon))
+                        return (Icon)tmp.Clone();
                 }
                 finally { Native.DestroyIcon(hIcon); }
             }
@@ -985,6 +1034,12 @@ namespace MiniBossKey
             _menu.Font = Glass.MakeFont(8.8f, FontStyle.Regular);
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _menu != null) _menu.Dispose();
+            base.Dispose(disposing);
+        }
+
         public List<object> Items { get { return _items; } }
 
         public object SelectedItem
@@ -1165,6 +1220,8 @@ namespace MiniBossKey
             Inner.BackColor = Color.FromArgb(248, 250, 255);
             Inner.ForeColor = Glass.Foreground;
             Inner.Font = Glass.MakeFont(9.0f, FontStyle.Regular);
+            Inner.GotFocus += delegate { Invalidate(); };
+            Inner.LostFocus += delegate { Invalidate(); };
             Controls.Add(Inner);
         }
 
@@ -1211,6 +1268,12 @@ namespace MiniBossKey
         {
             Cursor = Cursors.Default;
             Font = Glass.MakeFont(8.8f, FontStyle.Regular);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _tip != null) _tip.Dispose();
+            base.Dispose(disposing);
         }
 
         public void SetRules(List<RuleItem> rules)
@@ -1643,12 +1706,9 @@ namespace MiniBossKey
     class MsgHostForm : Form
     {
         public event Action HotkeyPressed;
-        public event Action ShowSettingsRequested;
-        public readonly uint ShowSettingsMsg;
 
-        public MsgHostForm(uint showSettingsMsg)
+        public MsgHostForm()
         {
-            ShowSettingsMsg = showSettingsMsg;
             ShowInTaskbar = false;
             FormBorderStyle = FormBorderStyle.None;
             Size = new Size(0, 0);
@@ -1668,12 +1728,6 @@ namespace MiniBossKey
             {
                 Action h = HotkeyPressed;
                 if (h != null) h();
-                return;
-            }
-            if ((uint)m.Msg == ShowSettingsMsg)
-            {
-                Action s = ShowSettingsRequested;
-                if (s != null) s();
                 return;
             }
             base.WndProc(ref m);
@@ -1704,19 +1758,20 @@ namespace MiniBossKey
         private string _hotkeyStatus = string.Empty;
         private SettingsForm _settingsForm;
         private UnlockDialog _unlockDialog;
-        private bool _unlockFailedRecently;
         private DateTime _unlockBlockedUntil = DateTime.MinValue;
         private bool _cleanedUp;
 
-        public BossAppContext(uint showSettingsMsg, bool openSettingsOnStart, EventWaitHandle showEvent)
+        public BossAppContext(bool openSettingsOnStart, EventWaitHandle showEvent)
         {
             _config = Storage.LoadConfig();
             _hidden = Storage.LoadHiddenState();
             _showEvent = showEvent;
 
-            _host = new MsgHostForm(showSettingsMsg);
+            // Keep autostart registry path synced if the exe was moved
+            if (_config.StartWithWindows) AutoStart.Apply(true);
+
+            _host = new MsgHostForm();
             _host.HotkeyPressed += OnHotkeyPressed;
-            _host.ShowSettingsRequested += OpenSettingsWithAuth;
 
             _showWaitThread = new Thread(delegate()
             {
@@ -1777,7 +1832,7 @@ namespace MiniBossKey
             _idleTimer.Tick += OnIdleTick;
             _idleTimer.Start();
 
-            _sweepTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            _sweepTimer = new System.Windows.Forms.Timer { Interval = 500 };
             _sweepTimer.Tick += OnSweepTick;
 
             SystemEvents.SessionEnding += OnSessionEnding;
@@ -1833,7 +1888,8 @@ namespace MiniBossKey
         private void OnSweepTick(object sender, EventArgs e)
         {
             if (!_locked) return;
-            WindowManager.HideMatchingWindows(_config.Rules, _hidden);
+            List<string> blocked;
+            WindowManager.HideMatchingWindows(_config.Rules, _hidden, out blocked);
         }
 
         private void OnHotkeyPressed() { ToggleLock(); }
@@ -1853,16 +1909,27 @@ namespace MiniBossKey
                 return;
             }
             if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Hide();
-            WindowManager.HideMatchingWindows(_config.Rules, _hidden);
+            List<string> blocked;
+            WindowManager.HideMatchingWindows(_config.Rules, _hidden, out blocked);
             _locked = true;
             _sweepTimer.Start();
             UpdateTrayAppearance();
+            if (blocked.Count > 0)
+            {
+                _tray.ShowBalloonTip(3000, "CClbj",
+                    "部分管理员权限窗口无法隐藏（" + string.Join("、", blocked.ToArray()) + "），如需隐藏请以管理员身份运行。",
+                    ToolTipIcon.Warning);
+            }
         }
 
         private bool VerifyPasswordIfNeeded()
         {
             if (!_config.RequirePassword || !_config.HasPassword()) return true;
-            if (DateTime.Now < _unlockBlockedUntil) return false;
+            if (DateTime.Now < _unlockBlockedUntil)
+            {
+                _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
+                return false;
+            }
             if (_unlockDialog != null && !_unlockDialog.IsDisposed)
             {
                 _unlockDialog.Activate();
@@ -1875,23 +1942,17 @@ namespace MiniBossKey
                 _unlockDialog = null;
                 if (dlg.HitRateLimit)
                 {
-                    _unlockFailedRecently = true;
                     _unlockBlockedUntil = DateTime.Now.AddSeconds(5);
+                    _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
                     return false;
                 }
-                _unlockFailedRecently = false;
                 return res == DialogResult.OK;
             }
         }
 
         private void TryUnlock()
         {
-            if (!VerifyPasswordIfNeeded())
-            {
-                if (_unlockFailedRecently && DateTime.Now < _unlockBlockedUntil)
-                    _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
-                return;
-            }
+            if (!VerifyPasswordIfNeeded()) return;
             _sweepTimer.Stop();
             _locked = false;
             WindowManager.RestoreAll(_hidden);
@@ -1899,6 +1960,15 @@ namespace MiniBossKey
         }
 
         private void TogglePause() { _paused = !_paused; UpdateTrayAppearance(); }
+
+        public int RestoreFromSettings()
+        {
+            _sweepTimer.Stop();
+            _locked = false;
+            int count = WindowManager.RestoreAll(_hidden);
+            UpdateTrayAppearance();
+            return count;
+        }
 
         private void ManualRestoreAll()
         {
@@ -1944,10 +2014,13 @@ namespace MiniBossKey
             _cleanedUp = true;
             _exiting = true;
             try { _showEvent.Set(); } catch { }
-            try { _idleTimer.Stop(); _sweepTimer.Stop(); } catch { }
+            try { _idleTimer.Stop(); _idleTimer.Dispose(); } catch { }
+            try { _sweepTimer.Stop(); _sweepTimer.Dispose(); } catch { }
             try { Native.UnregisterHotKey(_host.Handle, HotkeyId); } catch { }
             try { WindowManager.RestoreAll(_hidden); } catch { }
+            try { if (_tray.ContextMenuStrip != null) _tray.ContextMenuStrip.Dispose(); } catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
+            try { _host.Dispose(); } catch { }
             try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
         }
     }
@@ -1963,12 +2036,7 @@ namespace MiniBossKey
             Font = Glass.MakeFont(8.8f, FontStyle.Regular);
             ForeColor = Glass.Foreground;
             BackColor = Color.FromArgb(236, 244, 255);
-            try
-            {
-                Icon exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-                if (exeIcon != null) Icon = exeIcon;
-            }
-            catch { }
+            if (Glass.AppIcon != null) Icon = Glass.AppIcon;
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -2054,7 +2122,7 @@ namespace MiniBossKey
 
         private void CheckPassword()
         {
-            if (Crypto.VerifyPassword(_txtPwd.Inner.Text, _config.PasswordSalt, _config.PasswordHash))
+            if (Crypto.VerifyPassword(_txtPwd.Inner.Text, _config.PasswordSalt, _config.PasswordHash, _config.PasswordIterations))
             {
                 DialogResult = DialogResult.OK;
                 Close();
@@ -2259,6 +2327,7 @@ namespace MiniBossKey
         private readonly List<RuleItem> _draftRules = new List<RuleItem>();
         private string _draftSalt;
         private string _draftHash;
+        private int _draftIterations;
 
         public SettingsForm(BossAppContext ctx)
         {
@@ -2271,6 +2340,7 @@ namespace MiniBossKey
             }
             _draftSalt = cfg.PasswordSalt;
             _draftHash = cfg.PasswordHash;
+            _draftIterations = cfg.PasswordIterations;
 
             Text = "CClbj";
             StartPosition = FormStartPosition.CenterScreen;
@@ -2384,13 +2454,12 @@ namespace MiniBossKey
             GlassButton btnRestore = new GlassButton { Text = "恢复", Bounds = new Rectangle(174, 350, 68, 30) };
             btnRestore.Click += delegate
             {
-                List<HiddenEntry> st = Storage.LoadHiddenState();
-                int n = WindowManager.RestoreAll(st);
+                int n = _ctx.RestoreFromSettings();
                 _lblSaveStatus.ForeColor = Glass.OnGreen;
                 _lblSaveStatus.Text = string.Format("已恢复 {0} 个", n);
             };
             GlassButton btnLock = new GlassButton { Text = "锁定", Bounds = new Rectangle(248, 350, 68, 30) };
-            btnLock.Click += delegate { SaveChanges(); _ctx.LockNow(true); };
+            btnLock.Click += delegate { if (SaveChanges()) _ctx.LockNow(true); };
             GlassButton btnSave = new GlassButton { Text = "保存", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(322, 350, 78, 30) };
             btnSave.Click += delegate { SaveChanges(); };
 
@@ -2527,7 +2596,7 @@ namespace MiniBossKey
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.NewPassword))
                 {
-                    Crypto.HashPassword(dlg.NewPassword, out _draftSalt, out _draftHash);
+                    Crypto.HashPassword(dlg.NewPassword, out _draftSalt, out _draftHash, out _draftIterations);
                     _swPwd.Checked = true;
                     UpdatePwdLabel();
                 }
@@ -2541,13 +2610,13 @@ namespace MiniBossKey
             _lblPwdBadge.ForeColor = has ? Color.FromArgb(24, 150, 58) : Glass.Muted;
         }
 
-        private void SaveChanges()
+        private bool SaveChanges()
         {
             if (_swPwd.Checked && (string.IsNullOrEmpty(_draftSalt) || string.IsNullOrEmpty(_draftHash)))
             {
                 _lblSaveStatus.ForeColor = Glass.Destructive;
                 _lblSaveStatus.Text = "请先点击改密码";
-                return;
+                return false;
             }
 
             AppConfig updated = new AppConfig();
@@ -2566,12 +2635,14 @@ namespace MiniBossKey
             updated.RequirePassword = _swPwd.Checked;
             updated.PasswordSalt = _draftSalt;
             updated.PasswordHash = _draftHash;
+            updated.PasswordIterations = _draftIterations;
             updated.StartWithWindows = _swStartWin.Checked;
 
             _ctx.SaveAndApply(updated);
             Invalidate();
             _lblSaveStatus.ForeColor = _ctx.HotkeyOk ? Color.FromArgb(24, 150, 58) : Glass.Destructive;
             _lblSaveStatus.Text = _ctx.HotkeyOk ? "已保存并生效" : "热键被占用";
+            return true;
         }
     }
 
@@ -2579,12 +2650,11 @@ namespace MiniBossKey
     {
         private const string MutexName = @"Local\MiniBossKey_SingleInstance";
         private const string ShowEventName = @"Local\MiniBossKey_ShowEvent";
-        private static readonly uint ShowSettingsMsg = Native.RegisterWindowMessage("MiniBossKey_ShowSettings_2027");
 
         [STAThread]
         static void Main(string[] args)
         {
-            Native.SetProcessDPIAware();
+            // Omit SetProcessDPIAware so Windows DWM scales the fixed-coordinate Glass UI cleanly at 125%/150%/200% DPI
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -2606,13 +2676,12 @@ namespace MiniBossKey
                 if (!createdNew)
                 {
                     showEvent.Set();
-                    Native.PostMessage(Native.HWND_BROADCAST, ShowSettingsMsg, IntPtr.Zero, IntPtr.Zero);
                     showEvent.Dispose();
                     return;
                 }
                 using (showEvent)
                 {
-                    BossAppContext ctx = new BossAppContext(ShowSettingsMsg, forceSettings, showEvent);
+                    BossAppContext ctx = new BossAppContext(forceSettings, showEvent);
                     Application.Run(ctx);
                 }
             }

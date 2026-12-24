@@ -41,7 +41,13 @@ struct HiddenEntry: Codable {
 enum PasswordCrypto {
     static func hash(password: String) -> (salt: String, hash: String) {
         var saltBytes = [UInt8](repeating: 0, count: 16)
-        _ = SecRandomCopyBytes(kSecRandomDefault, saltBytes.count, &saltBytes)
+        let status = SecRandomCopyBytes(kSecRandomDefault, saltBytes.count, &saltBytes)
+        if status != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for i in 0..<saltBytes.count {
+                saltBytes[i] = UInt8.random(in: 0...255, using: &rng)
+            }
+        }
         let saltData = Data(saltBytes)
         let digest = derive(password: password, salt: saltData)
         return (saltData.base64EncodedString(), digest)
@@ -294,6 +300,7 @@ enum AppHider {
         let bundleSet = Set(rules.map { $0.bundleId.lowercased() })
         var existingPids = Set(hidden.map { $0.pid })
         var count = 0
+        var stateChanged = false
 
         let formatter = ISO8601DateFormatter()
         for app in NSWorkspace.shared.runningApplications {
@@ -316,9 +323,10 @@ enum AppHider {
                     hiddenAt: formatter.string(from: Date())
                 ))
                 existingPids.insert(pid)
+                stateChanged = true
             }
         }
-        if count > 0 {
+        if stateChanged {
             Storage.saveHidden(hidden)
         }
         return count
@@ -760,20 +768,24 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     @objc private func restoreNow() {
         let count = delegate.manualRestoreAll()
-        footerStatus.stringValue = "已恢复 \(count) 个应用"
-        footerStatus.textColor = .systemGreen
+        if count >= 0 {
+            footerStatus.stringValue = "已恢复 \(count) 个应用"
+            footerStatus.textColor = .systemGreen
+        }
     }
 
     @objc private func lockNow() {
-        save()
-        delegate.lockNow(showHintIfEmpty: true)
+        if save() {
+            delegate.lockNow(showHintIfEmpty: true)
+        }
     }
 
-    @objc private func save() {
+    @discardableResult
+    @objc private func save() -> Bool {
         if pwdSwitch.state == .on && (draftSalt.isEmpty || draftHash.isEmpty) {
             footerStatus.stringValue = "请先点击改密码"
             footerStatus.textColor = .systemRed
-            return
+            return false
         }
         var updated = AppConfig()
         updated.rules = draftRules
@@ -792,6 +804,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         updateBadges()
         footerStatus.stringValue = delegate.hotkeyOk ? "已保存并生效" : "热键被占用"
         footerStatus.textColor = delegate.hotkeyOk ? .systemGreen : .systemRed
+        return true
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { draftRules.count }
@@ -848,9 +861,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppHider.restoreAll(&hidden)
         }
 
-        idleTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.onIdleTick()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        idleTimer = timer
 
         if config.rules.isEmpty {
             openSettingsWithAuth()
@@ -955,10 +970,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppHider.hideMatching(rules: config.rules, hidden: &hidden)
         locked = true
         sweepTimer?.invalidate()
-        sweepTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+        let st = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
             guard let self = self, self.locked else { return }
             AppHider.hideMatching(rules: self.config.rules, hidden: &self.hidden)
         }
+        RunLoop.main.add(st, forMode: .common)
+        sweepTimer = st
         updateStatusIcon()
         rebuildMenu()
     }
@@ -990,20 +1007,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    private func tryUnlock() {
-        guard verifyPasswordIfNeeded() else { return }
+    @discardableResult
+    private func tryUnlock() -> Int {
+        guard verifyPasswordIfNeeded() else { return -1 }
         sweepTimer?.invalidate()
         sweepTimer = nil
         locked = false
-        AppHider.restoreAll(&hidden)
+        let count = AppHider.restoreAll(&hidden)
         updateStatusIcon()
         rebuildMenu()
+        return count
     }
 
     func manualRestoreAll() -> Int {
         if locked {
-            tryUnlock()
-            return 0
+            return tryUnlock()
         }
         return AppHider.restoreAll(&hidden)
     }
