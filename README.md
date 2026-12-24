@@ -5,84 +5,133 @@
 <h1 align="center">CClbj</h1>
 
 <p align="center">
-  一款轻量、零依赖、<strong>iOS 26 Liquid Glass</strong> 风格的 Windows Mini 老板键小工具。
+  一款轻量、零依赖、<strong>iOS 26 Liquid Glass</strong> 风格的跨平台 Mini 老板键小工具（支持 Windows &amp; macOS）。
 </p>
 
-单个可执行文件（内嵌磨砂隐身眼多尺寸图标），基于 Windows 自带 `.NET Framework` + `GDI+` 手绘液态玻璃界面，常驻系统托盘，一个热键即可一键秒藏 / 恢复个人应用（任务栏与 `Alt+Tab` 同步消失），支持空闲自动锁定与密码验证。
+常驻系统托盘 / 菜单栏，一个热键即可一键秒藏 / 恢复个人应用，支持空闲自动锁定、密码验证与异常退出自动恢复。
 
 <p align="center">
-  <img src="assets/preview.png" alt="CClbj 预览" width="416" />
+  <img src="assets/preview.png" alt="CClbj Windows 预览" width="416" />
 </p>
+
+## 下载安装（Releases）
+
+直接前往 [**Releases 最新版本**](https://github.com/jiabirc6/CClbj/releases/latest) 下载对应平台文件：
+
+| 平台 | 下载文件 | 大小 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Windows 10/11** | `CClbj.exe` | ~195 KB | 单文件免安装，双击即用（内嵌多尺寸磨砂隐身眼图标） |
+| **macOS 13+** | `CClbj-macOS.zip` | ~1.94 MB | 解压得 `CClbj.app`（原生 Swift + AppKit，免辅助功能权限，Beta） |
+
+---
 
 ## 核心特性
 
-- **真正隐身（任务栏 + `Alt+Tab` 全消失）**
-  - 使用 `SW_HIDE` 隐藏匹配窗口，锁定期间每 250ms 自动巡检，防止消息弹窗重新弹出。
-  - 支持按 **整个程序（进程名）** 或 **窗口标题关键字**（如仅隐藏浏览器中含「B站」「知乎」的窗口）灵活增删。
+- **真正隐身**
+  - **Windows**：使用 `SW_HIDE` 隐藏匹配窗口（任务栏与 `Alt+Tab` 同步消失），锁定期间每 250ms 巡检防弹回，支持按 **进程名** 或 **窗口标题关键字** 增删。
+  - **macOS**：使用 `NSRunningApplication.hide()` 一键隐藏整个应用（无需授予「辅助功能」权限），锁定期间每 0.4s 巡检防弹回。
 - **单热键双向切换**
-  - 自定义双键组合（支持 `Ctrl` / `Alt` / `Shift` / `Ctrl+Alt` / `Ctrl+Shift` / `Alt+Shift` + `A–Z` / `0–9` / `F1–F12`）。
-  - 未锁定时按热键 **一键秒藏**；已锁定时再按同一热键（通过密码验证后）**一键恢复**。右上角胶囊实时提示热键是否冲突。
+  - 未锁定时按热键 **一键秒藏**；已锁定时再按同一热键（通过密码验证后）**一键恢复**。
+  - Windows 支持 `Ctrl` / `Alt` / `Shift` 组合；macOS 支持 `Option (⌥)` / `Control (⌃)` / `Command (⌘)` / `Shift (⇧)` 组合。
 - **空闲自动锁定**
-  - 通过 Win32 `GetLastInputInfo()` 检测系统键盘与鼠标无操作时长（1–120 分钟可调）。
-  - 托盘菜单支持 **一键暂停自动锁定**（开会 / 看文档时防误锁）。
+  - 检测系统键盘与鼠标无操作时长（1–120 分钟可调），托盘/菜单栏支持 **一键暂停自动锁定**（开会/看文档防误锁）。
 - **密码保护 & 防丢窗口**
-  - 可选密码解锁，采用 **PBKDF2 随机加盐哈希** 存储（绝不明文保存），解锁弹窗低调仅显示「验证」，连续输错 5 次冷却 5 秒。
-  - 退出程序时自动恢复全部隐藏窗口；每次隐藏会记录 `hidden_state.json`，若遇崩溃或强制结束，下次启动自动校验 PID 并救回残留窗口。
-  - 支持 **开机自动启动** 与单实例防双开保护。
-- **Apple iOS 26 液态玻璃界面**
-  - 视觉语言参考开源项目 [0kzh/glisse](https://github.com/0kzh/glisse)（`--lg-*` 浅色系 token），原生手绘圆角磨砂卡片、高光描边、胶囊按钮、动态 iOS 开关、步进器及 4px 超细半透明滚动条。
-  - 窗口采用 **Windows 11 原生硬件抗锯齿圆角**（无缺口、无灰框），搭配柔和阴影。
+  - 可选密码解锁：Windows 采用 **PBKDF2 随机加盐哈希**，macOS 采用 **随机盐 SHA-256 多轮哈希**（绝不明文保存），连错 5 次冷却 5 秒。
+  - 退出程序时自动恢复全部隐藏窗口；异常退出后下次启动自动根据 `hidden_state.json` 救回残留窗口。
+  - 支持 **开机自动启动**（Windows 注册表 / macOS `SMAppService.mainApp`）。
+- **Apple 风格界面**
+  - Windows 版视觉语言参考开源项目 [0kzh/glisse](https://github.com/0kzh/glisse)（`--lg-*` 浅色系 token），Win11 原生硬件圆角、磨砂卡片、胶囊按钮、动态 iOS 开关与 4px 超细半透明滚动条。
+  - macOS 版采用原生 `NSVisualEffectView`（`.hudWindow` 磨砂玻璃）与 SF Symbols 菜单栏图标。
 
-## 快速使用
+---
 
-### 方式一：直接下载运行（推荐）
-前往本仓库 [Releases](https://github.com/jiabirc6/CClbj/releases) 下载最新 `CClbj.exe`，双击即可运行（无需安装任何运行库）。
+## Windows 使用说明
 
-### 方式二：自己用一行命令编译
-Windows 10 / 11 系统自带 `csc.exe`，无需安装 Visual Studio 或 Node.js：
+1. 下载 `CClbj.exe`，放到任意固定文件夹（如 `D:\Tools\CClbj\`）后双击运行。
+2. 点击 **`+ 运行窗口`** 勾选要隐藏的程序（或使用 **`+ EXE`** / **`+ 标题`**）。
+3. 选择 **热键**（建议避开 `Ctrl+Z` 等系统常用键，推荐 `Alt+B` / `Ctrl+Shift+H`），按需开启空闲自动锁、密码解锁、开机自启，点击 **保存**。
+4. 关闭窗口（红色圆点）仅收起到右下角托盘继续运行；彻底退出请右键托盘 → **退出并恢复窗口**。
+
+### Windows 自己编译
+
+Windows 10 / 11 自带 `csc.exe`，无需安装 Visual Studio：
 
 ```bat
 build.bat
 ```
 
-或者手动执行：
+命令行参数：`CClbj.exe --settings` 可在启动时直接打开设置面板。
 
-```bat
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /codepage:65001 /win32icon:CClbj.ico /reference:System.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Runtime.Serialization.dll,System.Xml.dll /out:CClbj.exe CClbj.cs
+---
+
+## macOS 使用说明（Beta）
+
+> ⚠️ **说明**：macOS 版本已由 GitHub Actions `macos-latest` 实机 `swiftc` 编译打包验证，但作者手头暂无 Mac 真机做交互测试。如遇问题欢迎提 Issue 或 PR！
+
+### 1. 安装步骤
+
+1. 在 [Releases](https://github.com/jiabirc6/CClbj/releases/latest) 下载 **`CClbj-macOS.zip`** 并解压。
+2. 将解压出来的 **`CClbj.app`** 拖入「**应用程序**」（`/Applications`）文件夹。
+3. **首次打开解除 Gatekeeper 拦截**（由于个人开源项目未购买 Apple 开发者签名证书，macOS 会提示「来自身份不明开发者」或「已损坏」），任选一种方式放行：
+   - **方式 A（推荐，一行命令）**：打开「终端」，执行：
+     ```bash
+     xattr -cr /Applications/CClbj.app
+     ```
+     然后再正常双击打开即可。
+   - **方式 B（右键打开）**：在「应用程序」中**按住 `Control` 键点击 `CClbj.app`** → 选择 **打开** → 在弹窗里再次点 **打开**。
+   - **方式 C（系统设置）**：若系统提示阻止，打开「系统设置 → 隐私与安全性」，拉到底部点击 **仍要打开**。
+
+### 2. 日常操作
+
+- **入口位置**：启动后不会占用底部 Dock，请看**屏幕右上角菜单栏**的眼睛图标（`eye.slash`）。
+- **添加应用**：点击菜单栏图标 → **设置...** → **`+ 添加运行中的应用`**，勾选要隐藏的 App 后点 **保存**。
+- **一键隐藏 / 恢复**：
+  - 按设置的全局热键（默认 **`⌥ B`**，即 `Option + B`）即可一键隐藏 / 恢复。
+  - 若开启了密码解锁，恢复或打开设置时会弹出低调的「验证」密码框。
+  - **无需授予「辅助功能」权限**（底层使用系统原生 `NSRunningApplication.hide()` 隐藏整个应用）。
+- **暂停 / 退出 / 救回**：
+  - 菜单栏可随时勾选 **暂停自动锁定** 或点击 **恢复所有隐藏应用**。
+  - 彻底退出请点 **退出并恢复应用**（会自动把所有隐藏的应用全部显示出来）。
+- **开机自启**：在设置面板开启「开机自启」（要求 macOS 13+，且建议先把 `CClbj.app` 放在 `/Applications` 下）。
+
+### 3. macOS 自己编译
+
+需要安装 Xcode 命令行工具（`xcode-select --install`）：
+
+```bash
+cd macos
+chmod +x build.sh
+./build.sh
+open CClbj.app
 ```
 
-## 操作说明
+> 详见 [`macos/README.md`](macos/README.md)。macOS 版配置保存在 `~/Library/Application Support/CClbj/`，目前按 **整个应用（Bundle ID）** 隐藏（暂不含单窗口标题关键字匹配）。
 
-| 操作 | 说明 |
-| :--- | :--- |
-| **`+ 运行窗口`** | 直接勾选当前已打开的窗口，可选「按整个程序」或「按窗口标题」添加 |
-| **`+ EXE` / `+ 标题`** | 手动选择 `.exe` 或输入窗口标题关键字 |
-| **删除规则** | 悬停/选中条目点击右侧 `×`，或点击下方「删除」胶囊按钮 |
-| **热键（老板键）** | 同一热键负责锁定与解锁；建议避开系统常用键（如 `Ctrl+Z` 会占用撤销，推荐 `Alt+B` / `Ctrl+Shift+H`） |
-| **关闭窗口（红色圆点）** | 仅收起到右下角托盘继续运行；彻底退出请右键托盘 →「退出并恢复窗口」 |
-| **`CClbj.exe --settings`** | 命令行参数：启动时直接打开主设置面板 |
+### 4. macOS 卸载方式
 
-## macOS 版本（Beta）
+1. 点击菜单栏图标 → **退出并恢复应用**（先取消开机自启）。
+2. 将 `/Applications/CClbj.app` 移到废纸篓，并按需删除配置目录：
+   ```bash
+   rm -rf ~/Library/Application\ Support/CClbj
+   ```
 
-仓库同时提供了原生 **Swift + AppKit** 菜单栏版本（位于 [`macos/`](macos/README.md)），采用 macOS 原生 `NSVisualEffectView` 磨砂玻璃与 Carbon 全局热键，**零第三方依赖、无需辅助功能权限**即可隐藏指定应用。
-
-- 由 GitHub Actions [`Build macOS App`](https://github.com/jiabirc6/CClbj/actions/workflows/macos.yml) 在 `macos-latest` 上自动编译打包为 `CClbj-macOS.zip`（`CClbj.app`）。
-- 作者手头暂无 Mac 真机实测，欢迎 Mac 用户体验后提 Issue / PR！
+---
 
 ## 配置文件说明
 
-首次保存后会在程序同目录生成：
-- `config.json`：规则列表、热键、空闲时间、开机自启与加盐密码哈希（已加入 `.gitignore`，请勿提交到公开仓库）
-- `hidden_state.json`：仅在窗口隐藏期间存在，用于异常退出后的自动恢复
+- **Windows**：同目录下的 `config.json` 与 `hidden_state.json`
+- **macOS**：`~/Library/Application Support/CClbj/config.json` 与 `hidden_state.json`
+
+*(均已在 `.gitignore` 中排除，请勿提交个人配置文件到公开仓库。)*
 
 ## 安全与边界说明
 
-- 本工具面向日常防窥与快速隐藏窗口（任务栏与 `Alt+Tab` 不可见），**不会**隐藏进程，也不会阻止任务管理器查看。
+- 本工具面向日常防窥与快速隐藏窗口，**不会**隐藏进程，也不会阻止任务管理器 / 活动监视器查看。
 - 无联网行为，所有配置与密码哈希均仅保存在本地。
 
 ## 致谢
 
-- 界面风格与配色变量参考自 [0kzh/glisse](https://github.com/0kzh/glisse)（MIT License）。
+- Windows 版界面风格与配色变量参考自 [0kzh/glisse](https://github.com/0kzh/glisse)（MIT License）。
 
 ## License
 
