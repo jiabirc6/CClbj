@@ -1,0 +1,15 @@
+# Local runtime config & state (do NOT commit personal rules or password hash)
+config.json
+hidden_state.json
+*.tmp
+*.lnk
+
+# Compiled binaries (published via GitHub Releases)
+*.exe
+
+# IDE / OS junk
+.vs/
+bin/
+obj/
+Thumbs.db
+Desktop.ini
