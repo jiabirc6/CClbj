@@ -1,8 +1,14 @@
-# CClbj
+<p align="center">
+  <img src="assets/icon.png" alt="CClbj Icon" width="96" />
+</p>
 
-一款轻量、零依赖、**iOS 26 Liquid Glass** 风格的 Windows Mini 老板键小工具。
+<h1 align="center">CClbj</h1>
 
-单个 **~68 KB** 可执行文件，基于 Windows 自带 `.NET Framework` + `GDI+` 手绘液态玻璃界面，常驻系统托盘，一键秒藏个人应用（任务栏与 `Alt+Tab` 同步消失），支持空闲自动锁定、密码验证与自定义一键启动快捷键。
+<p align="center">
+  一款轻量、零依赖、<strong>iOS 26 Liquid Glass</strong> 风格的 Windows Mini 老板键小工具。
+</p>
+
+单个可执行文件（内嵌磨砂隐身眼多尺寸图标），基于 Windows 自带 `.NET Framework` + `GDI+` 手绘液态玻璃界面，常驻系统托盘，一键秒藏个人应用（任务栏与 `Alt+Tab` 同步消失），支持空闲自动锁定、密码验证与自定义一键启动快捷键。
 
 <p align="center">
   <img src="assets/preview.png" alt="CClbj 预览" width="416" />
@@ -15,7 +21,9 @@
   - 支持按 **整个程序（进程名）** 或 **窗口标题关键字**（如仅隐藏浏览器中含「B站」「知乎」的窗口）灵活增删。
 - **双快捷键体系**
   - **老板键（热键）**：自定义双键组合（如 `Alt + B`、`Ctrl + Shift + H` 等），一键秒锁；再按一次（通过密码验证后）一键恢复。实时检测热键冲突。
-  - **一键启动键**：开启「生成桌面快捷方式」后，自动在桌面和开始菜单创建带原生 Windows 快捷键（如 `Ctrl + Alt + C`）的 `CClbj.lnk`——**即使程序未运行，也能一键启动直达主面板**；若已在托盘运行，则直接唤醒面板。
+  - **启动键（同时支持 `1+1` 与 `2+1`）**：
+    - **`2+1` 组合**（如 `Ctrl+Alt+C`）：Windows 桌面 `.lnk` 原生仅支持两键修饰符——**即使程序完全退出也能一键冷启动**。
+    - **`1+1` 组合**（如 `Alt+C`）：程序通过全局 `RegisterHotKey` 实时监听——**只要托盘在运行就能直接 `1+1` 一键唤出面板**。
 - **空闲自动锁定**
   - 通过 Win32 `GetLastInputInfo()` 检测系统键盘与鼠标无操作时长（1–120 分钟可调）。
   - 托盘菜单支持 **一键暂停自动锁定**（开会 / 看文档时防误锁）。
@@ -25,6 +33,7 @@
   - 支持 **开机自动启动** 与单实例防双开保护。
 - **Apple iOS 26 液态玻璃界面**
   - 视觉语言参考开源项目 [0kzh/glisse](https://github.com/0kzh/glisse)（`--lg-*` 浅色系 token），原生手绘圆角磨砂卡片、高光描边、胶囊按钮、动态 iOS 开关、步进器及 4px 超细半透明滚动条。
+  - 窗口采用 **Windows 11 原生硬件抗锯齿圆角**（无缺口、无灰框），搭配柔和阴影。
 
 ## 快速使用
 
@@ -41,7 +50,7 @@ build.bat
 或者手动执行：
 
 ```bat
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /codepage:65001 /reference:System.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Runtime.Serialization.dll,System.Xml.dll /out:CClbj.exe CClbj.cs
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize+ /codepage:65001 /win32icon:CClbj.ico /reference:System.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Runtime.Serialization.dll,System.Xml.dll /out:CClbj.exe CClbj.cs
 ```
 
 ## 操作说明
@@ -52,7 +61,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /optimize
 | **`+ EXE` / `+ 标题`** | 手动选择 `.exe` 或输入窗口标题关键字 |
 | **删除规则** | 悬停/选中条目点击右侧 `×`，或点击下方「删除」胶囊按钮 |
 | **热键（老板键）** | 建议避开系统常用键（如 `Ctrl+Z` 会占用撤销，推荐 `Alt+B` / `Ctrl+Shift+H`） |
-| **启动（快捷方式）** | 选择 `Ctrl+Alt` / `Ctrl+Shift` / `Alt+Shift` + 主键并打开右侧开关，点「保存」自动生成 |
+| **启动（快捷方式）** | `2+1` 支持冷启动桌面 `.lnk`；`1+1` 在程序运行中全局即时唤出面板 |
 | **关闭窗口（红色圆点）** | 仅收起到右下角托盘继续运行；彻底退出请右键托盘 →「退出并恢复窗口」 |
 | **`CClbj.exe --settings`** | 命令行参数：启动时直接打开主设置面板 |
 

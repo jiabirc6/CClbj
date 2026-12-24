@@ -71,20 +71,21 @@ namespace MiniBossKey
         {
             try
             {
+                // Use native Win11 hardware anti-aliased rounded corners (8px) with zero Region notch mismatch
                 int pref = 2; // DWMWCP_ROUND
                 DwmSetWindowAttribute(f.Handle, 33, ref pref, sizeof(int));
+                // Remove harsh outer gray frame border on Windows 11
+                int borderColor = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE
+                DwmSetWindowAttribute(f.Handle, 34, ref borderColor, sizeof(int));
             }
             catch { }
-            try
+            // Explicitly clear Region so DWM's smooth corner mask is never double-clipped
+            if (f.Region != null)
             {
-                using (GraphicsPath path = Glass.RoundedRect(new RectangleF(0, 0, f.Width, f.Height), fallbackRadius))
-                {
-                    Region old = f.Region;
-                    f.Region = new Region(path);
-                    if (old != null) old.Dispose();
-                }
+                Region old = f.Region;
+                f.Region = null;
+                old.Dispose();
             }
-            catch { }
         }
 
         public static void DragWindow(IntPtr hWnd)
@@ -241,6 +242,20 @@ namespace MiniBossKey
             if ((LaunchModifiers & Native.MOD_SHIFT) != 0) parts.Add("Shift");
             parts.Add(((Keys)LaunchKey).ToString());
             return string.Join("+", parts.ToArray());
+        }
+
+        public bool IsLaunchHotkeyTwoModifiers()
+        {
+            int count = 0;
+            if ((LaunchModifiers & Native.MOD_CONTROL) != 0) count++;
+            if ((LaunchModifiers & Native.MOD_ALT) != 0) count++;
+            if ((LaunchModifiers & Native.MOD_SHIFT) != 0) count++;
+            return count >= 2;
+        }
+
+        public string FormatLaunchHotkey()
+        {
+            return FormatCombo(LaunchModifiers, LaunchKey);
         }
     }
 
@@ -725,10 +740,10 @@ namespace MiniBossKey
             PaintGlowOrb(g, w * 0.78f, h * 0.92f, Math.Max(w, h) * 0.55f, Color.FromArgb(110, 152, 236, 215));
             PaintGlowOrb(g, w * 0.12f, h * 0.88f, Math.Max(w, h) * 0.48f, Color.FromArgb(105, 255, 214, 206));
 
-            // Subtle frosted outer hairline framing the whole rounded window
-            using (GraphicsPath border = RoundedRect(new RectangleF(0.6f, 0.6f, w - 1.2f, h - 1.2f), 20f))
-            using (Pen rim = new Pen(Color.FromArgb(180, 255, 255, 255), 1.4f))
-            using (Pen outer = new Pen(Color.FromArgb(30, 0, 0, 0), 0.9f))
+            // Subtle frosted outer hairline aligned to Win11 native rounded corners (8px)
+            using (GraphicsPath border = RoundedRect(new RectangleF(0.6f, 0.6f, w - 1.2f, h - 1.2f), 8f))
+            using (Pen rim = new Pen(Color.FromArgb(185, 255, 255, 255), 1.2f))
+            using (Pen outer = new Pen(Color.FromArgb(24, 0, 0, 0), 0.8f))
             {
                 g.DrawPath(rim, border);
                 g.DrawPath(outer, border);
@@ -1728,6 +1743,7 @@ namespace MiniBossKey
     class MsgHostForm : Form
     {
         public event Action HotkeyPressed;
+        public event Action LaunchHotkeyPressed;
         public event Action ShowSettingsRequested;
         public readonly uint ShowSettingsMsg;
 
@@ -1751,8 +1767,17 @@ namespace MiniBossKey
         {
             if (m.Msg == Native.WM_HOTKEY)
             {
-                Action h = HotkeyPressed;
-                if (h != null) h();
+                int id = m.WParam.ToInt32();
+                if (id == 0x2028)
+                {
+                    Action lh = LaunchHotkeyPressed;
+                    if (lh != null) lh();
+                }
+                else
+                {
+                    Action h = HotkeyPressed;
+                    if (h != null) h();
+                }
                 return;
             }
             if ((uint)m.Msg == ShowSettingsMsg)
@@ -1768,6 +1793,7 @@ namespace MiniBossKey
     class BossAppContext : ApplicationContext
     {
         private const int HotkeyId = 0x2027;
+        private const int LaunchHotkeyId = 0x2028;
         private readonly MsgHostForm _host;
         private readonly EventWaitHandle _showEvent;
         private readonly Thread _showWaitThread;
@@ -1786,6 +1812,7 @@ namespace MiniBossKey
         private bool _locked;
         private bool _paused;
         private bool _hotkeyOk;
+        private bool _launchHotkeyOk;
         private string _hotkeyStatus = string.Empty;
         private SettingsForm _settingsForm;
         private UnlockDialog _unlockDialog;
@@ -1801,6 +1828,7 @@ namespace MiniBossKey
 
             _host = new MsgHostForm(showSettingsMsg);
             _host.HotkeyPressed += OnHotkeyPressed;
+            _host.LaunchHotkeyPressed += OpenSettingsWithAuth;
             _host.ShowSettingsRequested += OpenSettingsWithAuth;
 
             _showWaitThread = new Thread(delegate()
@@ -1872,6 +1900,7 @@ namespace MiniBossKey
 
         public AppConfig Config { get { return _config; } }
         public bool HotkeyOk { get { return _hotkeyOk; } }
+        public bool LaunchHotkeyOk { get { return _launchHotkeyOk; } }
         public string HotkeyStatus { get { return _hotkeyStatus; } }
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e) { CleanupAndRestore(); }
@@ -1882,7 +1911,11 @@ namespace MiniBossKey
             _config.Normalize();
             Storage.SaveConfig(_config);
             AutoStart.Apply(_config.StartWithWindows);
-            bool scOk = LaunchShortcut.Apply(_config.LaunchShortcutEnabled, _config.FormatLaunchHotkeyForWsh());
+            // Windows Explorer .lnk hotkeys natively require 2+ modifiers (e.g. Ctrl+Alt+C).
+            // For 1+1 combos, we still create the shortcut without a fake .lnk hotkey,
+            // and register the 1+1 combo live via RegisterHotKey while running!
+            string wshKey = _config.IsLaunchHotkeyTwoModifiers() ? _config.FormatLaunchHotkeyForWsh() : string.Empty;
+            bool scOk = LaunchShortcut.Apply(_config.LaunchShortcutEnabled, wshKey);
             ApplyHotkey();
             UpdateTrayAppearance();
             return scOk;
@@ -1891,9 +1924,25 @@ namespace MiniBossKey
         private void ApplyHotkey()
         {
             Native.UnregisterHotKey(_host.Handle, HotkeyId);
+            Native.UnregisterHotKey(_host.Handle, LaunchHotkeyId);
             uint mods = _config.HotkeyModifiers | Native.MOD_NOREPEAT;
             _hotkeyOk = Native.RegisterHotKey(_host.Handle, HotkeyId, mods, _config.HotkeyKey);
             _hotkeyStatus = _hotkeyOk ? ("● " + _config.FormatHotkey()) : ("● 冲突 " + _config.FormatHotkey());
+
+            _launchHotkeyOk = true;
+            if (_config.LaunchShortcutEnabled)
+            {
+                bool sameAsBoss = (_config.LaunchModifiers == _config.HotkeyModifiers && _config.LaunchKey == _config.HotkeyKey);
+                if (!sameAsBoss)
+                {
+                    uint lmods = _config.LaunchModifiers | Native.MOD_NOREPEAT;
+                    _launchHotkeyOk = Native.RegisterHotKey(_host.Handle, LaunchHotkeyId, lmods, _config.LaunchKey);
+                }
+                else
+                {
+                    _launchHotkeyOk = false;
+                }
+            }
         }
 
         private void UpdateTrayAppearance()
@@ -2032,7 +2081,7 @@ namespace MiniBossKey
             _exiting = true;
             try { _showEvent.Set(); } catch { }
             try { _idleTimer.Stop(); _sweepTimer.Stop(); } catch { }
-            try { Native.UnregisterHotKey(_host.Handle, HotkeyId); } catch { }
+            try { Native.UnregisterHotKey(_host.Handle, HotkeyId); Native.UnregisterHotKey(_host.Handle, LaunchHotkeyId); } catch { }
             try { WindowManager.RestoreAll(_hidden); } catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
             try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
@@ -2050,6 +2099,12 @@ namespace MiniBossKey
             Font = Glass.MakeFont(8.8f, FontStyle.Regular);
             ForeColor = Glass.Foreground;
             BackColor = Color.FromArgb(236, 244, 255);
+            try
+            {
+                Icon exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (exeIcon != null) Icon = exeIcon;
+            }
+            catch { }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -2422,9 +2477,12 @@ namespace MiniBossKey
             _swAutoLock = new IosSwitch { Location = new Point(264, 242), Checked = cfg.AutoLockEnabled };
             _stepperMin = new GlassStepper { Location = new Point(308, 241), Value = cfg.AutoLockMinutes };
 
-            // Row 2: One-key launch shortcut (.lnk global launch hotkey)
+            // Row 2: One-key launch shortcut (supports BOTH 1+1 while running AND 2+1 for cold-launch .lnk!)
             Label lblLaunch = new Label { Text = "启动", Bounds = new Rectangle(28, 281, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
             _cbLaunchMod = new GlassPillSelect { Bounds = new Rectangle(62, 276, 86, 26) };
+            _cbLaunchMod.Items.Add(new ModOption { Label = "Ctrl", Value = Native.MOD_CONTROL });
+            _cbLaunchMod.Items.Add(new ModOption { Label = "Alt", Value = Native.MOD_ALT });
+            _cbLaunchMod.Items.Add(new ModOption { Label = "Shift", Value = Native.MOD_SHIFT });
             _cbLaunchMod.Items.Add(new ModOption { Label = "Ctrl+Alt", Value = Native.MOD_CONTROL | Native.MOD_ALT });
             _cbLaunchMod.Items.Add(new ModOption { Label = "Ctrl+Shift", Value = Native.MOD_CONTROL | Native.MOD_SHIFT });
             _cbLaunchMod.Items.Add(new ModOption { Label = "Alt+Shift", Value = Native.MOD_ALT | Native.MOD_SHIFT });
@@ -2688,10 +2746,18 @@ namespace MiniBossKey
                 _lblSaveStatus.ForeColor = Glass.Destructive;
                 _lblSaveStatus.Text = "快捷方式创建失败";
             }
+            else if (updated.LaunchShortcutEnabled && !_ctx.LaunchHotkeyOk)
+            {
+                _lblSaveStatus.ForeColor = Glass.Destructive;
+                _lblSaveStatus.Text = "启动键冲突/与热键重复";
+            }
             else
             {
                 _lblSaveStatus.ForeColor = Color.FromArgb(24, 150, 58);
-                _lblSaveStatus.Text = updated.LaunchShortcutEnabled ? "已保存并生成快捷方式" : "已保存并生效";
+                if (updated.LaunchShortcutEnabled)
+                    _lblSaveStatus.Text = updated.IsLaunchHotkeyTwoModifiers() ? "已保存(支持冷启动)" : "已保存(运行中1+1生效)";
+                else
+                    _lblSaveStatus.Text = "已保存并生效";
             }
         }
     }
