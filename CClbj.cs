@@ -1870,6 +1870,8 @@ namespace MiniBossKey
             _miToggleLock.Text = _locked ? "解锁恢复窗口" : "立即锁定";
             _miPause.Checked = _paused;
             _miRestore.Enabled = _hidden.Count > 0 || _locked;
+            // Hide tray icon completely while locked so CClbj cannot be seen or opened from the taskbar
+            _tray.Visible = !_locked;
         }
 
         private void OnIdleTick(object sender, EventArgs e)
@@ -1899,8 +1901,14 @@ namespace MiniBossKey
         {
             if (_config.Rules.Count == 0)
             {
-                if (showHintIfEmpty)
+                if (showHintIfEmpty && _tray.Visible)
                     _tray.ShowBalloonTip(2500, "CClbj", "还没有添加要隐藏的应用，请先打开设置添加。", ToolTipIcon.Warning);
+                return;
+            }
+            if (!_hotkeyOk)
+            {
+                if (showHintIfEmpty && _tray.Visible)
+                    _tray.ShowBalloonTip(3000, "CClbj", "当前热键被占用，锁定后将无法解锁，请先在设置中更换热键。", ToolTipIcon.Warning);
                 return;
             }
             if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Hide();
@@ -1909,12 +1917,6 @@ namespace MiniBossKey
             _locked = true;
             _sweepTimer.Start();
             UpdateTrayAppearance();
-            if (blocked.Count > 0)
-            {
-                _tray.ShowBalloonTip(3000, "CClbj",
-                    "部分管理员权限窗口无法隐藏（" + string.Join("、", blocked.ToArray()) + "），如需隐藏请以管理员身份运行。",
-                    ToolTipIcon.Warning);
-            }
         }
 
         private bool VerifyPasswordIfNeeded()
@@ -1922,7 +1924,8 @@ namespace MiniBossKey
             if (!_config.RequirePassword || !_config.HasPassword()) return true;
             if (DateTime.Now < _unlockBlockedUntil)
             {
-                _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
+                if (_tray.Visible)
+                    _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
                 return false;
             }
             if (_unlockDialog != null && !_unlockDialog.IsDisposed)
@@ -1938,7 +1941,8 @@ namespace MiniBossKey
                 if (dlg.HitRateLimit)
                 {
                     _unlockBlockedUntil = DateTime.Now.AddSeconds(5);
-                    _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
+                    if (_tray.Visible)
+                        _tray.ShowBalloonTip(2000, "CClbj", "尝试过多，请 5 秒后再试。", ToolTipIcon.None);
                     return false;
                 }
                 return res == DialogResult.OK;
@@ -1975,7 +1979,8 @@ namespace MiniBossKey
 
         private void OpenSettingsWithAuth()
         {
-            if (_locked && !VerifyPasswordIfNeeded()) return;
+            // While locked, disallow opening the UI from tray or relaunch; unlock via hotkey only
+            if (_locked) return;
             BeginOpenSettings();
         }
 

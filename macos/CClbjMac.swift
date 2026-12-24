@@ -893,6 +893,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             statusItem.button?.title = locked ? "🔒" : "C"
         }
+        // Hide menu bar icon completely while locked; unlock via hotkey only
+        statusItem.isVisible = !locked
     }
 
     private func rebuildMenu() {
@@ -963,6 +965,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func lockNow(showHintIfEmpty: Bool) {
         guard !config.rules.isEmpty else {
+            if showHintIfEmpty { openSettingsWithAuth() }
+            return
+        }
+        guard hotkeyOk else {
             if showHintIfEmpty { openSettingsWithAuth() }
             return
         }
@@ -1037,7 +1043,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuRestore() { _ = manualRestoreAll() }
 
     @objc private func openSettingsWithAuth() {
-        if locked && !verifyPasswordIfNeeded() { return }
+        // While locked, disallow opening the settings window; unlock via hotkey only
+        if locked { return }
         if settingsController == nil {
             settingsController = SettingsWindowController(delegate: self)
         } else {
