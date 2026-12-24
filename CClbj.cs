@@ -26,7 +26,6 @@ namespace MiniBossKey
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
-        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
@@ -42,8 +41,6 @@ namespace MiniBossKey
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string lpString);
-        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool ReleaseCapture();
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
@@ -64,8 +61,6 @@ namespace MiniBossKey
         public const uint MOD_CONTROL = 0x0002;
         public const uint MOD_SHIFT = 0x0004;
         public const uint MOD_NOREPEAT = 0x4000;
-
-        public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
 
         public static void ApplyRoundCorners(Form f, int fallbackRadius)
         {
@@ -612,7 +607,7 @@ namespace MiniBossKey
         public static readonly Color ScrollThumb = Color.FromArgb(88, 60, 60, 67);
         public static readonly Color ScrollThumbHover = Color.FromArgb(140, 60, 60, 67);
 
-        private static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>();
+        private static readonly Dictionary<int, Font> FontCache = new Dictionary<int, Font>();
         private static Icon _cachedAppIcon;
         private static bool _appIconLoaded;
 
@@ -632,7 +627,7 @@ namespace MiniBossKey
 
         public static Font MakeFont(float size, FontStyle style)
         {
-            string key = size.ToString("0.##") + "|" + ((int)style).ToString();
+            int key = ((int)Math.Round(size * 100f) << 4) | ((int)style & 0xF);
             lock (FontCache)
             {
                 Font f;
