@@ -132,6 +132,7 @@ open CClbj.app
 ## 致谢
 
 - Windows 版界面风格与配色变量参考自 [0kzh/glisse](https://github.com/0kzh/glisse)（MIT License）。
+- 感谢 [LINUX DO](https://linux.do/) 社区提供的开放交流与开源分享环境，本项目认可并遵循开源精神，欢迎各位佬友交流与 PR。
 
 ## License
 
