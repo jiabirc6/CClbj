@@ -179,9 +179,6 @@ namespace MiniBossKey
         [DataMember] public string PasswordSalt { get; set; }
         [DataMember] public string PasswordHash { get; set; }
         [DataMember] public bool StartWithWindows { get; set; }
-        [DataMember] public bool LaunchShortcutEnabled { get; set; }
-        [DataMember] public uint LaunchModifiers { get; set; }
-        [DataMember] public uint LaunchKey { get; set; }
 
         public static AppConfig CreateDefault()
         {
@@ -195,9 +192,6 @@ namespace MiniBossKey
             cfg.PasswordSalt = string.Empty;
             cfg.PasswordHash = string.Empty;
             cfg.StartWithWindows = false;
-            cfg.LaunchShortcutEnabled = false;
-            cfg.LaunchModifiers = Native.MOD_CONTROL | Native.MOD_ALT;
-            cfg.LaunchKey = (uint)Keys.C;
             return cfg;
         }
 
@@ -210,8 +204,6 @@ namespace MiniBossKey
             if (AutoLockMinutes > 120) AutoLockMinutes = 120;
             if (PasswordSalt == null) PasswordSalt = string.Empty;
             if (PasswordHash == null) PasswordHash = string.Empty;
-            if (LaunchModifiers == 0) LaunchModifiers = Native.MOD_CONTROL | Native.MOD_ALT;
-            if (LaunchKey == 0) LaunchKey = (uint)Keys.C;
         }
 
         public bool HasPassword()
@@ -219,43 +211,14 @@ namespace MiniBossKey
             return !string.IsNullOrEmpty(PasswordSalt) && !string.IsNullOrEmpty(PasswordHash);
         }
 
-        private static string FormatCombo(uint mods, uint key)
-        {
-            List<string> parts = new List<string>();
-            if ((mods & Native.MOD_CONTROL) != 0) parts.Add("Ctrl");
-            if ((mods & Native.MOD_ALT) != 0) parts.Add("Alt");
-            if ((mods & Native.MOD_SHIFT) != 0) parts.Add("Shift");
-            parts.Add(((Keys)key).ToString());
-            return string.Join(" + ", parts.ToArray());
-        }
-
         public string FormatHotkey()
         {
-            return FormatCombo(HotkeyModifiers, HotkeyKey);
-        }
-
-        public string FormatLaunchHotkeyForWsh()
-        {
             List<string> parts = new List<string>();
-            if ((LaunchModifiers & Native.MOD_CONTROL) != 0) parts.Add("Ctrl");
-            if ((LaunchModifiers & Native.MOD_ALT) != 0) parts.Add("Alt");
-            if ((LaunchModifiers & Native.MOD_SHIFT) != 0) parts.Add("Shift");
-            parts.Add(((Keys)LaunchKey).ToString());
-            return string.Join("+", parts.ToArray());
-        }
-
-        public bool IsLaunchHotkeyTwoModifiers()
-        {
-            int count = 0;
-            if ((LaunchModifiers & Native.MOD_CONTROL) != 0) count++;
-            if ((LaunchModifiers & Native.MOD_ALT) != 0) count++;
-            if ((LaunchModifiers & Native.MOD_SHIFT) != 0) count++;
-            return count >= 2;
-        }
-
-        public string FormatLaunchHotkey()
-        {
-            return FormatCombo(LaunchModifiers, LaunchKey);
+            if ((HotkeyModifiers & Native.MOD_CONTROL) != 0) parts.Add("Ctrl");
+            if ((HotkeyModifiers & Native.MOD_ALT) != 0) parts.Add("Alt");
+            if ((HotkeyModifiers & Native.MOD_SHIFT) != 0) parts.Add("Shift");
+            parts.Add(((Keys)HotkeyKey).ToString());
+            return string.Join(" + ", parts.ToArray());
         }
     }
 
@@ -405,69 +368,6 @@ namespace MiniBossKey
                 }
             }
             catch { return false; }
-        }
-    }
-
-    // Creates/removes Desktop + Start Menu .lnk shortcuts with native Windows Hotkey support
-    // so the user can launch CClbj from anywhere with one keypress even when it is closed.
-    static class LaunchShortcut
-    {
-        private const string ShortcutFileName = "CClbj.lnk";
-
-        private static string DesktopPath
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), ShortcutFileName); }
-        }
-
-        private static string StartMenuPath
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), ShortcutFileName); }
-        }
-
-        public static bool Apply(bool enabled, string wshHotkey)
-        {
-            try
-            {
-                string[] targets = new string[] { DesktopPath, StartMenuPath };
-                if (!enabled)
-                {
-                    for (int i = 0; i < targets.Length; i++)
-                    {
-                        if (File.Exists(targets[i])) File.Delete(targets[i]);
-                    }
-                    return true;
-                }
-
-                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                if (shellType == null) return false;
-                object shell = Activator.CreateInstance(shellType);
-                string exePath = Application.ExecutablePath;
-                string workDir = Path.GetDirectoryName(exePath) ?? string.Empty;
-
-                for (int i = 0; i < targets.Length; i++)
-                {
-                    string lnkPath = targets[i];
-                    string dir = Path.GetDirectoryName(lnkPath);
-                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-
-                    object sc = shellType.InvokeMember("CreateShortcut",
-                        System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
-                    Type scType = sc.GetType();
-                    scType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { exePath });
-                    scType.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "--settings" });
-                    scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { workDir });
-                    scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "CClbj - 一键启动" });
-                    scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { exePath + ",0" });
-                    if (!string.IsNullOrEmpty(wshHotkey))
-                        scType.InvokeMember("Hotkey", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { wshHotkey });
-                    scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
-                }
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
         }
     }
 
@@ -1743,7 +1643,6 @@ namespace MiniBossKey
     class MsgHostForm : Form
     {
         public event Action HotkeyPressed;
-        public event Action LaunchHotkeyPressed;
         public event Action ShowSettingsRequested;
         public readonly uint ShowSettingsMsg;
 
@@ -1767,17 +1666,8 @@ namespace MiniBossKey
         {
             if (m.Msg == Native.WM_HOTKEY)
             {
-                int id = m.WParam.ToInt32();
-                if (id == 0x2028)
-                {
-                    Action lh = LaunchHotkeyPressed;
-                    if (lh != null) lh();
-                }
-                else
-                {
-                    Action h = HotkeyPressed;
-                    if (h != null) h();
-                }
+                Action h = HotkeyPressed;
+                if (h != null) h();
                 return;
             }
             if ((uint)m.Msg == ShowSettingsMsg)
@@ -1793,7 +1683,6 @@ namespace MiniBossKey
     class BossAppContext : ApplicationContext
     {
         private const int HotkeyId = 0x2027;
-        private const int LaunchHotkeyId = 0x2028;
         private readonly MsgHostForm _host;
         private readonly EventWaitHandle _showEvent;
         private readonly Thread _showWaitThread;
@@ -1812,7 +1701,6 @@ namespace MiniBossKey
         private bool _locked;
         private bool _paused;
         private bool _hotkeyOk;
-        private bool _launchHotkeyOk;
         private string _hotkeyStatus = string.Empty;
         private SettingsForm _settingsForm;
         private UnlockDialog _unlockDialog;
@@ -1828,7 +1716,6 @@ namespace MiniBossKey
 
             _host = new MsgHostForm(showSettingsMsg);
             _host.HotkeyPressed += OnHotkeyPressed;
-            _host.LaunchHotkeyPressed += OpenSettingsWithAuth;
             _host.ShowSettingsRequested += OpenSettingsWithAuth;
 
             _showWaitThread = new Thread(delegate()
@@ -1900,49 +1787,26 @@ namespace MiniBossKey
 
         public AppConfig Config { get { return _config; } }
         public bool HotkeyOk { get { return _hotkeyOk; } }
-        public bool LaunchHotkeyOk { get { return _launchHotkeyOk; } }
         public string HotkeyStatus { get { return _hotkeyStatus; } }
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e) { CleanupAndRestore(); }
 
-        public bool SaveAndApply(AppConfig updated)
+        public void SaveAndApply(AppConfig updated)
         {
             _config = updated;
             _config.Normalize();
             Storage.SaveConfig(_config);
             AutoStart.Apply(_config.StartWithWindows);
-            // Windows Explorer .lnk hotkeys natively require 2+ modifiers (e.g. Ctrl+Alt+C).
-            // For 1+1 combos, we still create the shortcut without a fake .lnk hotkey,
-            // and register the 1+1 combo live via RegisterHotKey while running!
-            string wshKey = _config.IsLaunchHotkeyTwoModifiers() ? _config.FormatLaunchHotkeyForWsh() : string.Empty;
-            bool scOk = LaunchShortcut.Apply(_config.LaunchShortcutEnabled, wshKey);
             ApplyHotkey();
             UpdateTrayAppearance();
-            return scOk;
         }
 
         private void ApplyHotkey()
         {
             Native.UnregisterHotKey(_host.Handle, HotkeyId);
-            Native.UnregisterHotKey(_host.Handle, LaunchHotkeyId);
             uint mods = _config.HotkeyModifiers | Native.MOD_NOREPEAT;
             _hotkeyOk = Native.RegisterHotKey(_host.Handle, HotkeyId, mods, _config.HotkeyKey);
             _hotkeyStatus = _hotkeyOk ? ("● " + _config.FormatHotkey()) : ("● 冲突 " + _config.FormatHotkey());
-
-            _launchHotkeyOk = true;
-            if (_config.LaunchShortcutEnabled)
-            {
-                bool sameAsBoss = (_config.LaunchModifiers == _config.HotkeyModifiers && _config.LaunchKey == _config.HotkeyKey);
-                if (!sameAsBoss)
-                {
-                    uint lmods = _config.LaunchModifiers | Native.MOD_NOREPEAT;
-                    _launchHotkeyOk = Native.RegisterHotKey(_host.Handle, LaunchHotkeyId, lmods, _config.LaunchKey);
-                }
-                else
-                {
-                    _launchHotkeyOk = false;
-                }
-            }
         }
 
         private void UpdateTrayAppearance()
@@ -2081,7 +1945,7 @@ namespace MiniBossKey
             _exiting = true;
             try { _showEvent.Set(); } catch { }
             try { _idleTimer.Stop(); _sweepTimer.Stop(); } catch { }
-            try { Native.UnregisterHotKey(_host.Handle, HotkeyId); Native.UnregisterHotKey(_host.Handle, LaunchHotkeyId); } catch { }
+            try { Native.UnregisterHotKey(_host.Handle, HotkeyId); } catch { }
             try { WindowManager.RestoreAll(_hidden); } catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
             try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
@@ -2385,9 +2249,6 @@ namespace MiniBossKey
         private readonly GlassPillSelect _cbKey;
         private readonly IosSwitch _swAutoLock;
         private readonly GlassStepper _stepperMin;
-        private readonly GlassPillSelect _cbLaunchMod;
-        private readonly GlassPillSelect _cbLaunchKey;
-        private readonly IosSwitch _swLaunch;
         private readonly IosSwitch _swPwd;
         private readonly IosSwitch _swStartWin;
         private readonly Label _lblPwdBadge;
@@ -2413,7 +2274,7 @@ namespace MiniBossKey
 
             Text = "CClbj";
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(416, 428);
+            ClientSize = new Size(416, 392);
 
             // Header bar (draggable)
             Label lblTitle = new Label
@@ -2455,9 +2316,9 @@ namespace MiniBossKey
             btnDel.Click += delegate { DeleteSelectedRule(); };
 
             // Frosted inset grouped settings card (drawn in OnPaint)
-            _cardRect = new RectangleF(16f, 232f, 384f, 144f);
+            _cardRect = new RectangleF(16f, 232f, 384f, 108f);
 
-            // Row 1: Hotkey + Auto-lock stepper
+            // Row 1: Hotkey (lock & unlock toggle) + Auto-lock stepper
             Label lblHk = new Label { Text = "热键", Bounds = new Rectangle(28, 245, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
             _cbMod = new GlassPillSelect { Bounds = new Rectangle(62, 240, 86, 26) };
             _cbMod.Items.Add(new ModOption { Label = "Ctrl", Value = Native.MOD_CONTROL });
@@ -2477,31 +2338,12 @@ namespace MiniBossKey
             _swAutoLock = new IosSwitch { Location = new Point(264, 242), Checked = cfg.AutoLockEnabled };
             _stepperMin = new GlassStepper { Location = new Point(308, 241), Value = cfg.AutoLockMinutes };
 
-            // Row 2: One-key launch shortcut (supports BOTH 1+1 while running AND 2+1 for cold-launch .lnk!)
-            Label lblLaunch = new Label { Text = "启动", Bounds = new Rectangle(28, 281, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
-            _cbLaunchMod = new GlassPillSelect { Bounds = new Rectangle(62, 276, 86, 26) };
-            _cbLaunchMod.Items.Add(new ModOption { Label = "Ctrl", Value = Native.MOD_CONTROL });
-            _cbLaunchMod.Items.Add(new ModOption { Label = "Alt", Value = Native.MOD_ALT });
-            _cbLaunchMod.Items.Add(new ModOption { Label = "Shift", Value = Native.MOD_SHIFT });
-            _cbLaunchMod.Items.Add(new ModOption { Label = "Ctrl+Alt", Value = Native.MOD_CONTROL | Native.MOD_ALT });
-            _cbLaunchMod.Items.Add(new ModOption { Label = "Ctrl+Shift", Value = Native.MOD_CONTROL | Native.MOD_SHIFT });
-            _cbLaunchMod.Items.Add(new ModOption { Label = "Alt+Shift", Value = Native.MOD_ALT | Native.MOD_SHIFT });
-            _cbLaunchMod.RebuildMenu();
-
-            Label lblLaunchPlus = new Label { Text = "+", Bounds = new Rectangle(149, 280, 12, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted, TextAlign = ContentAlignment.MiddleCenter };
-
-            _cbLaunchKey = new GlassPillSelect { Bounds = new Rectangle(162, 276, 56, 26) };
-            PopulateKeys(_cbLaunchKey);
-
-            Label lblLaunchTip = new Label { Text = "生成桌面快捷方式", Bounds = new Rectangle(232, 281, 110, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted, TextAlign = ContentAlignment.MiddleRight };
-            _swLaunch = new IosSwitch { Location = new Point(348, 278), Checked = cfg.LaunchShortcutEnabled };
-
-            // Row 3: Password toggle + pills
-            Label lblPwd = new Label { Text = "密码解锁", Bounds = new Rectangle(28, 317, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
-            _swPwd = new IosSwitch { Location = new Point(88, 314), Checked = cfg.RequirePassword };
-            GlassButton btnSetPwd = new GlassButton { Text = "改密码", Bounds = new Rectangle(138, 312, 62, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
+            // Row 2: Password toggle + pills
+            Label lblPwd = new Label { Text = "密码解锁", Bounds = new Rectangle(28, 281, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
+            _swPwd = new IosSwitch { Location = new Point(88, 278), Checked = cfg.RequirePassword };
+            GlassButton btnSetPwd = new GlassButton { Text = "改密码", Bounds = new Rectangle(138, 276, 62, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
             btnSetPwd.Click += delegate { OpenSetPassword(); };
-            GlassButton btnClrPwd = new GlassButton { Text = "清除", Bounds = new Rectangle(206, 312, 50, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
+            GlassButton btnClrPwd = new GlassButton { Text = "清除", Bounds = new Rectangle(206, 276, 50, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
             btnClrPwd.Click += delegate
             {
                 _draftSalt = string.Empty;
@@ -2511,19 +2353,19 @@ namespace MiniBossKey
             };
             _lblPwdBadge = new Label
             {
-                Bounds = new Rectangle(266, 317, 120, 18),
+                Bounds = new Rectangle(266, 281, 120, 18),
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleRight,
                 Font = Glass.MakeFont(8.0f, FontStyle.Regular)
             };
 
-            // Row 4: Auto-start + hint
-            Label lblAuto = new Label { Text = "开机自启", Bounds = new Rectangle(28, 350, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
-            _swStartWin = new IosSwitch { Location = new Point(88, 347), Checked = cfg.StartWithWindows || AutoStart.IsEnabled() };
+            // Row 3: Auto-start + hint
+            Label lblAuto = new Label { Text = "开机自启", Bounds = new Rectangle(28, 314, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
+            _swStartWin = new IosSwitch { Location = new Point(88, 311), Checked = cfg.StartWithWindows || AutoStart.IsEnabled() };
             Label lblHint = new Label
             {
-                Text = "关闭进托盘 · 空闲单位为分钟",
-                Bounds = new Rectangle(200, 350, 186, 18),
+                Text = "同热键锁/解 · 空闲单位为分钟",
+                Bounds = new Rectangle(200, 314, 186, 18),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Muted,
                 TextAlign = ContentAlignment.MiddleRight,
@@ -2533,13 +2375,13 @@ namespace MiniBossKey
             // Bottom action bar
             _lblSaveStatus = new Label
             {
-                Bounds = new Rectangle(18, 391, 144, 20),
+                Bounds = new Rectangle(18, 355, 144, 20),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.OnGreen,
                 Font = Glass.MakeFont(8.2f, FontStyle.Regular)
             };
 
-            GlassButton btnRestore = new GlassButton { Text = "恢复", Bounds = new Rectangle(174, 386, 68, 30) };
+            GlassButton btnRestore = new GlassButton { Text = "恢复", Bounds = new Rectangle(174, 350, 68, 30) };
             btnRestore.Click += delegate
             {
                 List<HiddenEntry> st = Storage.LoadHiddenState();
@@ -2547,9 +2389,9 @@ namespace MiniBossKey
                 _lblSaveStatus.ForeColor = Glass.OnGreen;
                 _lblSaveStatus.Text = string.Format("已恢复 {0} 个", n);
             };
-            GlassButton btnLock = new GlassButton { Text = "锁定", Bounds = new Rectangle(248, 386, 68, 30) };
+            GlassButton btnLock = new GlassButton { Text = "锁定", Bounds = new Rectangle(248, 350, 68, 30) };
             btnLock.Click += delegate { SaveChanges(); _ctx.LockNow(true); };
-            GlassButton btnSave = new GlassButton { Text = "保存", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(322, 386, 78, 30) };
+            GlassButton btnSave = new GlassButton { Text = "保存", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(322, 350, 78, 30) };
             btnSave.Click += delegate { SaveChanges(); };
 
             Controls.AddRange(new Control[]
@@ -2557,14 +2399,12 @@ namespace MiniBossKey
                 lblTitle, btnMin, btnClose,
                 _list, btnRun, btnExe, btnTitle, btnDel,
                 lblHk, _cbMod, lblPlus, _cbKey, lblIdle, _swAutoLock, _stepperMin,
-                lblLaunch, _cbLaunchMod, lblLaunchPlus, _cbLaunchKey, lblLaunchTip, _swLaunch,
                 lblPwd, _swPwd, btnSetPwd, btnClrPwd, _lblPwdBadge,
                 lblAuto, _swStartWin, lblHint,
                 _lblSaveStatus, btnRestore, btnLock, btnSave
             });
 
             SelectCombo(_cbMod, _cbKey, cfg.HotkeyModifiers, (Keys)cfg.HotkeyKey);
-            SelectCombo(_cbLaunchMod, _cbLaunchKey, cfg.LaunchModifiers, (Keys)cfg.LaunchKey);
             _list.SetRules(_draftRules);
             UpdatePwdLabel();
         }
@@ -2597,9 +2437,8 @@ namespace MiniBossKey
             // Crisp iOS hairline dividers inside the card
             using (Pen sep = new Pen(Glass.Separator, 0.85f))
             {
-                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 36f, _cardRect.Right - 14f, _cardRect.Y + 36f);
-                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 72f, _cardRect.Right - 14f, _cardRect.Y + 72f);
-                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 108f, _cardRect.Right - 14f, _cardRect.Y + 108f);
+                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 37f, _cardRect.Right - 14f, _cardRect.Y + 37f);
+                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 73f, _cardRect.Right - 14f, _cardRect.Y + 73f);
             }
         }
 
@@ -2720,13 +2559,8 @@ namespace MiniBossKey
             }
             ModOption mod = _cbMod.SelectedItem as ModOption;
             KeyOption key = _cbKey.SelectedItem as KeyOption;
-            ModOption lmod = _cbLaunchMod.SelectedItem as ModOption;
-            KeyOption lkey = _cbLaunchKey.SelectedItem as KeyOption;
             updated.HotkeyModifiers = mod != null ? mod.Value : Native.MOD_ALT;
             updated.HotkeyKey = key != null ? (uint)key.Key : (uint)Keys.B;
-            updated.LaunchShortcutEnabled = _swLaunch.Checked;
-            updated.LaunchModifiers = lmod != null ? lmod.Value : (Native.MOD_CONTROL | Native.MOD_ALT);
-            updated.LaunchKey = lkey != null ? (uint)lkey.Key : (uint)Keys.C;
             updated.AutoLockEnabled = _swAutoLock.Checked;
             updated.AutoLockMinutes = _stepperMin.Value;
             updated.RequirePassword = _swPwd.Checked;
@@ -2734,31 +2568,10 @@ namespace MiniBossKey
             updated.PasswordHash = _draftHash;
             updated.StartWithWindows = _swStartWin.Checked;
 
-            bool scOk = _ctx.SaveAndApply(updated);
+            _ctx.SaveAndApply(updated);
             Invalidate();
-            if (!_ctx.HotkeyOk)
-            {
-                _lblSaveStatus.ForeColor = Glass.Destructive;
-                _lblSaveStatus.Text = "热键被占用";
-            }
-            else if (!scOk && updated.LaunchShortcutEnabled)
-            {
-                _lblSaveStatus.ForeColor = Glass.Destructive;
-                _lblSaveStatus.Text = "快捷方式创建失败";
-            }
-            else if (updated.LaunchShortcutEnabled && !_ctx.LaunchHotkeyOk)
-            {
-                _lblSaveStatus.ForeColor = Glass.Destructive;
-                _lblSaveStatus.Text = "启动键冲突/与热键重复";
-            }
-            else
-            {
-                _lblSaveStatus.ForeColor = Color.FromArgb(24, 150, 58);
-                if (updated.LaunchShortcutEnabled)
-                    _lblSaveStatus.Text = updated.IsLaunchHotkeyTwoModifiers() ? "已保存(支持冷启动)" : "已保存(运行中1+1生效)";
-                else
-                    _lblSaveStatus.Text = "已保存并生效";
-            }
+            _lblSaveStatus.ForeColor = _ctx.HotkeyOk ? Color.FromArgb(24, 150, 58) : Glass.Destructive;
+            _lblSaveStatus.Text = _ctx.HotkeyOk ? "已保存并生效" : "热键被占用";
         }
     }
 
