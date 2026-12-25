@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -16,6 +17,267 @@ using Microsoft.Win32;
 
 namespace MiniBossKey
 {
+    static class AppInfo
+    {
+        public const string Name = "CClbj";
+        public const string Version = "1.2.2";
+        public const string RepoUrl = "https://github.com/jiabirc6/CClbj";
+        public const string ReleasesUrl = "https://github.com/jiabirc6/CClbj/releases/latest";
+        public const string LatestApiUrl = "https://api.github.com/repos/jiabirc6/CClbj/releases/latest";
+    }
+
+    [DataContract]
+    class GitHubAsset
+    {
+        [DataMember(Name = "name")] public string Name { get; set; }
+        [DataMember(Name = "browser_download_url")] public string DownloadUrl { get; set; }
+        [DataMember(Name = "size")] public long Size { get; set; }
+    }
+
+    [DataContract]
+    class GitHubRelease
+    {
+        [DataMember(Name = "tag_name")] public string TagName { get; set; }
+        [DataMember(Name = "html_url")] public string HtmlUrl { get; set; }
+        [DataMember(Name = "body")] public string Body { get; set; }
+        [DataMember(Name = "assets")] public List<GitHubAsset> Assets { get; set; }
+    }
+
+    class UpdateCheckResult
+    {
+        public bool Success;
+        public bool HasUpdate;
+        public string LatestVersion = string.Empty;
+        public string DownloadUrl = string.Empty;
+        public string PageUrl = AppInfo.ReleasesUrl;
+        public string Notes = string.Empty;
+        public string Error = string.Empty;
+    }
+
+    static class Updater
+    {
+        private static void EnsureTls12()
+        {
+            try
+            {
+                // 3072 = SecurityProtocolType.Tls12 (numeric for .NET 4.0 / C# 5 compat)
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+            }
+            catch { }
+        }
+
+        public static string NormalizeVersion(string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return "0.0.0";
+            string s = tag.Trim();
+            if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase)) s = s.Substring(1);
+            int dash = s.IndexOf('-');
+            if (dash > 0) s = s.Substring(0, dash);
+            return s.Trim();
+        }
+
+        public static int CompareVersions(string a, string b)
+        {
+            string[] pa = NormalizeVersion(a).Split('.');
+            string[] pb = NormalizeVersion(b).Split('.');
+            int max = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < max; i++)
+            {
+                int va = 0, vb = 0;
+                if (i < pa.Length) int.TryParse(pa[i], out va);
+                if (i < pb.Length) int.TryParse(pb[i], out vb);
+                if (va != vb) return va.CompareTo(vb);
+            }
+            return 0;
+        }
+
+        public static UpdateCheckResult CheckLatest()
+        {
+            UpdateCheckResult result = new UpdateCheckResult();
+            EnsureTls12();
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(AppInfo.LatestApiUrl);
+                req.Method = "GET";
+                req.Accept = "application/vnd.github+json";
+                req.UserAgent = AppInfo.Name + "/" + AppInfo.Version;
+                req.Timeout = 10000;
+                req.ReadWriteTimeout = 10000;
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream s = resp.GetResponseStream())
+                {
+                    DataContractJsonSerializer ser = new DataContractJsonSerializer(typeof(GitHubRelease));
+                    GitHubRelease rel = (GitHubRelease)ser.ReadObject(s);
+                    if (rel == null || string.IsNullOrEmpty(rel.TagName))
+                    {
+                        result.Error = "无法解析版本信息";
+                        return result;
+                    }
+                    result.Success = true;
+                    result.LatestVersion = NormalizeVersion(rel.TagName);
+                    result.HasUpdate = CompareVersions(result.LatestVersion, AppInfo.Version) > 0;
+                    result.PageUrl = !string.IsNullOrEmpty(rel.HtmlUrl) ? rel.HtmlUrl : AppInfo.ReleasesUrl;
+                    result.Notes = string.IsNullOrEmpty(rel.Body) ? string.Empty : rel.Body.Trim();
+
+                    if (rel.Assets != null)
+                    {
+                        for (int i = 0; i < rel.Assets.Count; i++)
+                        {
+                            GitHubAsset a = rel.Assets[i];
+                            if (a != null && !string.IsNullOrEmpty(a.Name) && a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            {
+                                result.DownloadUrl = a.DownloadUrl;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse hr = ex.Response as HttpWebResponse;
+                if (hr != null && (int)hr.StatusCode == 403)
+                    result.Error = "GitHub 接口限流，请稍后再试或点击前往下载";
+                else
+                    result.Error = "网络连接失败，请检查网络或代理";
+            }
+            catch (Exception ex)
+            {
+                result.Error = "检查失败：" + ex.Message;
+            }
+            return result;
+        }
+
+        public static string DownloadUpdate(string url, Action<int> onProgress, out string error)
+        {
+            error = null;
+            EnsureTls12();
+            string exePath = Application.ExecutablePath;
+            string tmpPath = exePath + ".update.tmp";
+            try
+            {
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.UserAgent = AppInfo.Name + "/" + AppInfo.Version;
+                req.AllowAutoRedirect = true;
+                req.Timeout = 15000;
+                req.ReadWriteTimeout = 30000;
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream input = resp.GetResponseStream())
+                using (FileStream output = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    long total = resp.ContentLength;
+                    long readTotal = 0;
+                    byte[] buf = new byte[16384];
+                    int read;
+                    int lastPct = -1;
+                    while ((read = input.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        output.Write(buf, 0, read);
+                        readTotal += read;
+                        if (total > 0 && onProgress != null)
+                        {
+                            int pct = (int)Math.Min(100, (readTotal * 100) / total);
+                            if (pct != lastPct)
+                            {
+                                lastPct = pct;
+                                onProgress(pct);
+                            }
+                        }
+                    }
+                }
+
+                // Sanity check: must be a real PE executable (> 50 KB and MZ header)
+                FileInfo fi = new FileInfo(tmpPath);
+                if (!fi.Exists || fi.Length < 51200)
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                    error = "下载文件不完整，请重试或手动下载";
+                    return null;
+                }
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.ReadByte() != 0x4D || fs.ReadByte() != 0x5A)
+                    {
+                        try { fs.Close(); File.Delete(tmpPath); } catch { }
+                        error = "下载内容不是有效的 EXE 文件";
+                        return null;
+                    }
+                }
+                return tmpPath;
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                error = "下载失败：" + ex.Message;
+                return null;
+            }
+        }
+
+        public static bool LaunchReplaceScript(string tmpPath, string targetExePath, int currentPid, out string error)
+        {
+            error = null;
+            try
+            {
+                string batPath = Path.Combine(Path.GetTempPath(), "cclbj_update_" + currentPid + ".bat");
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("@echo off");
+                sb.AppendLine("setlocal");
+                sb.AppendLine("set \"SRC=" + tmpPath + "\"");
+                sb.AppendLine("set \"DST=" + targetExePath + "\"");
+                sb.AppendLine("set /a tries=0");
+                sb.AppendLine(":waitpid");
+                sb.AppendLine("tasklist /FI \"PID eq " + currentPid + "\" 2>nul | find /I \"" + currentPid + "\" >nul");
+                sb.AppendLine("if errorlevel 1 goto replace");
+                sb.AppendLine("set /a tries+=1");
+                sb.AppendLine("if %tries% GEQ 20 goto replace");
+                sb.AppendLine("ping -n 2 127.0.0.1 >nul");
+                sb.AppendLine("goto waitpid");
+                sb.AppendLine(":replace");
+                sb.AppendLine("set /a mtries=0");
+                sb.AppendLine(":moveloop");
+                sb.AppendLine("move /y \"%SRC%\" \"%DST%\" >nul 2>&1");
+                sb.AppendLine("if not errorlevel 1 goto launch");
+                sb.AppendLine("set /a mtries+=1");
+                sb.AppendLine("if %mtries% GEQ 15 goto cleanup");
+                sb.AppendLine("ping -n 2 127.0.0.1 >nul");
+                sb.AppendLine("goto moveloop");
+                sb.AppendLine(":launch");
+                sb.AppendLine("start \"\" \"%DST%\" --settings");
+                sb.AppendLine(":cleanup");
+                sb.AppendLine("del \"%~f0\" >nul 2>&1");
+
+                File.WriteAllText(batPath, sb.ToString(), Encoding.Default);
+
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "cmd.exe";
+                psi.Arguments = "/c \"" + batPath + "\"";
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "启动更新脚本失败：" + ex.Message;
+                return false;
+            }
+        }
+
+        public static void OpenUrl(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch { }
+        }
+    }
+
     static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -1741,6 +2003,7 @@ namespace MiniBossKey
         private readonly ToolStripMenuItem _miPause;
         private readonly ToolStripMenuItem _miSettings;
         private readonly ToolStripMenuItem _miRestore;
+        private readonly ToolStripMenuItem _miAbout;
         private readonly ToolStripMenuItem _miExit;
         private readonly System.Windows.Forms.Timer _idleTimer;
         private readonly System.Windows.Forms.Timer _sweepTimer;
@@ -1752,6 +2015,7 @@ namespace MiniBossKey
         private bool _hotkeyOk;
         private string _hotkeyStatus = string.Empty;
         private SettingsForm _settingsForm;
+        private AboutDialog _aboutDialog;
         private UnlockDialog _unlockDialog;
         private DateTime _unlockBlockedUntil = DateTime.MinValue;
         private bool _cleanedUp;
@@ -1798,6 +2062,7 @@ namespace MiniBossKey
             _miPause = new ToolStripMenuItem("暂停自动锁定", null, delegate { TogglePause(); });
             _miSettings = new ToolStripMenuItem("设置...", null, delegate { OpenSettingsWithAuth(); });
             _miRestore = new ToolStripMenuItem("恢复所有隐藏窗口", null, delegate { ManualRestoreAll(); });
+            _miAbout = new ToolStripMenuItem("关于 / 检查更新...", null, delegate { OpenAbout(); });
             _miExit = new ToolStripMenuItem("退出并恢复窗口", null, delegate { ExitWithAuth(); });
 
             menu.Items.Add(_miToggleLock);
@@ -1805,6 +2070,7 @@ namespace MiniBossKey
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_miSettings);
             menu.Items.Add(_miRestore);
+            menu.Items.Add(_miAbout);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_miExit);
 
@@ -1999,6 +2265,35 @@ namespace MiniBossKey
             _settingsForm.FormClosed += delegate { _settingsForm = null; };
             _settingsForm.Show();
             _settingsForm.Activate();
+        }
+
+        public void OpenAbout()
+        {
+            if (_aboutDialog != null && !_aboutDialog.IsDisposed)
+            {
+                _aboutDialog.Show();
+                _aboutDialog.BringToFront();
+                _aboutDialog.Activate();
+                return;
+            }
+            _aboutDialog = new AboutDialog(this);
+            _aboutDialog.FormClosed += delegate { _aboutDialog = null; };
+            _aboutDialog.Show();
+            _aboutDialog.Activate();
+        }
+
+        public void BeginHotUpdate(string tmpPath)
+        {
+            string err;
+            if (!Updater.LaunchReplaceScript(tmpPath, Application.ExecutablePath, Process.GetCurrentProcess().Id, out err))
+            {
+                MessageBox.Show(err, "CClbj 更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (_aboutDialog != null && !_aboutDialog.IsDisposed) _aboutDialog.Close();
+            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Close();
+            CleanupAndRestore();
+            ExitThread();
         }
 
         private void ExitWithAuth()
@@ -2443,12 +2738,20 @@ namespace MiniBossKey
             };
 
             // Bottom action bar
+            GlassButton btnAbout = new GlassButton
+            {
+                Text = "v" + AppInfo.Version,
+                Bounds = new Rectangle(16, 353, 56, 24),
+                Font = Glass.MakeFont(7.6f, FontStyle.Regular)
+            };
+            btnAbout.Click += delegate { _ctx.OpenAbout(); };
+
             _lblSaveStatus = new Label
             {
-                Bounds = new Rectangle(18, 355, 144, 20),
+                Bounds = new Rectangle(78, 355, 92, 20),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.OnGreen,
-                Font = Glass.MakeFont(8.2f, FontStyle.Regular)
+                Font = Glass.MakeFont(8.0f, FontStyle.Regular)
             };
 
             GlassButton btnRestore = new GlassButton { Text = "恢复", Bounds = new Rectangle(174, 350, 68, 30) };
@@ -2470,7 +2773,7 @@ namespace MiniBossKey
                 lblHk, _cbMod, lblPlus, _cbKey, lblIdle, _swAutoLock, _stepperMin,
                 lblPwd, _swPwd, btnSetPwd, btnClrPwd, _lblPwdBadge,
                 lblAuto, _swStartWin, lblHint,
-                _lblSaveStatus, btnRestore, btnLock, btnSave
+                btnAbout, _lblSaveStatus, btnRestore, btnLock, btnSave
             });
 
             SelectCombo(_cbMod, _cbKey, cfg.HotkeyModifiers, (Keys)cfg.HotkeyKey);
@@ -2643,6 +2946,267 @@ namespace MiniBossKey
             _lblSaveStatus.ForeColor = _ctx.HotkeyOk ? Color.FromArgb(24, 150, 58) : Glass.Destructive;
             _lblSaveStatus.Text = _ctx.HotkeyOk ? "已保存并生效" : "热键被占用";
             return true;
+        }
+    }
+
+    class AboutDialog : GlassForm
+    {
+        private readonly BossAppContext _ctx;
+        private readonly Label _lblStatus;
+        private readonly Label _lblNotes;
+        private readonly GlassButton _btnCheck;
+        private readonly GlassButton _btnOpen;
+        private UpdateCheckResult _lastResult;
+        private bool _busy;
+        private int _progress = -1;
+
+        public AboutDialog(BossAppContext ctx)
+        {
+            _ctx = ctx;
+            Text = "关于 CClbj";
+            ClientSize = new Size(340, 268);
+            StartPosition = FormStartPosition.CenterScreen;
+            ShowInTaskbar = false;
+            TopMost = true;
+
+            Label lblHeader = new Label
+            {
+                Text = "关于 CClbj",
+                Bounds = new Rectangle(18, 12, 180, 22),
+                BackColor = Color.Transparent,
+                ForeColor = Glass.Foreground,
+                Font = Glass.MakeFont(10.5f, FontStyle.Bold)
+            };
+            lblHeader.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) Native.DragWindow(Handle);
+            };
+
+            GlassButton btnClose = new GlassButton { Variant = GlassButtonVariant.CircleClose, Bounds = new Rectangle(308, 15, 16, 16) };
+            btnClose.Click += delegate { Close(); };
+
+            Label lblName = new Label
+            {
+                Text = AppInfo.Name,
+                Bounds = new Rectangle(76, 52, 220, 24),
+                BackColor = Color.Transparent,
+                ForeColor = Glass.Foreground,
+                Font = Glass.MakeFont(13f, FontStyle.Bold)
+            };
+            Label lblVer = new Label
+            {
+                Text = "当前版本 v" + AppInfo.Version + " · MIT 开源",
+                Bounds = new Rectangle(77, 77, 230, 18),
+                BackColor = Color.Transparent,
+                ForeColor = Glass.Muted,
+                Font = Glass.MakeFont(8.2f, FontStyle.Regular)
+            };
+
+            _lblStatus = new Label
+            {
+                Text = "默认零联网 · 点击「检查更新」获取最新版本",
+                Bounds = new Rectangle(28, 122, 284, 22),
+                BackColor = Color.Transparent,
+                ForeColor = Glass.Foreground,
+                Font = Glass.MakeFont(8.6f, FontStyle.Bold)
+            };
+
+            _lblNotes = new Label
+            {
+                Text = "更新后会保留本地 config.json 配置，并自动恢复已隐藏的窗口后重启。",
+                Bounds = new Rectangle(28, 148, 284, 48),
+                BackColor = Color.Transparent,
+                ForeColor = Glass.Muted,
+                Font = Glass.MakeFont(8.0f, FontStyle.Regular)
+            };
+
+            GlassButton btnGitHub = new GlassButton
+            {
+                Text = "GitHub",
+                Bounds = new Rectangle(16, 222, 74, 30)
+            };
+            btnGitHub.Click += delegate { Updater.OpenUrl(AppInfo.RepoUrl); };
+
+            _btnOpen = new GlassButton
+            {
+                Text = "下载页",
+                Bounds = new Rectangle(98, 222, 74, 30)
+            };
+            _btnOpen.Click += delegate
+            {
+                Updater.OpenUrl(_lastResult != null && !string.IsNullOrEmpty(_lastResult.PageUrl)
+                    ? _lastResult.PageUrl
+                    : AppInfo.ReleasesUrl);
+            };
+
+            _btnCheck = new GlassButton
+            {
+                Text = "检查更新",
+                Variant = GlassButtonVariant.Filled,
+                Bounds = new Rectangle(206, 222, 118, 30)
+            };
+            _btnCheck.Click += OnActionClick;
+
+            Controls.AddRange(new Control[]
+            {
+                lblHeader, btnClose, lblName, lblVer, _lblStatus, _lblNotes,
+                btnGitHub, _btnOpen, _btnCheck
+            });
+        }
+
+        private void OnActionClick(object sender, EventArgs e)
+        {
+            if (_busy) return;
+            if (_lastResult != null && _lastResult.Success && _lastResult.HasUpdate)
+            {
+                if (!string.IsNullOrEmpty(_lastResult.DownloadUrl))
+                    StartHotUpdate(_lastResult.DownloadUrl);
+                else
+                    Updater.OpenUrl(_lastResult.PageUrl);
+                return;
+            }
+            StartCheck();
+        }
+
+        private void StartCheck()
+        {
+            _busy = true;
+            _progress = -1;
+            _btnCheck.Enabled = false;
+            _btnCheck.Text = "检查中...";
+            _lblStatus.ForeColor = Glass.Foreground;
+            _lblStatus.Text = "正在连接 GitHub Releases...";
+            _lblNotes.Text = "仅请求 api.github.com/repos/jiabirc6/CClbj/releases/latest";
+            Invalidate();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                UpdateCheckResult res = Updater.CheckLatest();
+                if (IsDisposed) return;
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        _busy = false;
+                        _lastResult = res;
+                        _btnCheck.Enabled = true;
+
+                        if (!res.Success)
+                        {
+                            _btnCheck.Text = "重试检查";
+                            _lblStatus.ForeColor = Glass.Destructive;
+                            _lblStatus.Text = res.Error;
+                            _lblNotes.Text = "你也可以点击左下角「下载页」直接访问 GitHub Releases。";
+                        }
+                        else if (res.HasUpdate)
+                        {
+                            _lblStatus.ForeColor = Glass.FillBlue;
+                            _lblStatus.Text = "发现新版本 v" + res.LatestVersion;
+                            string summary = string.IsNullOrEmpty(res.Notes)
+                                ? "点击「立即更新」将下载新版 EXE 并自动替换重启。"
+                                : res.Notes.Replace("\r", " ").Replace("\n", " ");
+                            if (summary.Length > 92) summary = summary.Substring(0, 92) + "...";
+                            _lblNotes.Text = summary;
+                            _btnCheck.Text = !string.IsNullOrEmpty(res.DownloadUrl) ? "立即更新" : "前往下载";
+                        }
+                        else
+                        {
+                            _btnCheck.Text = "检查更新";
+                            _lblStatus.ForeColor = Glass.OnGreen;
+                            _lblStatus.Text = "已是最新版本（v" + AppInfo.Version + "）";
+                            _lblNotes.Text = "远端最新 Release 为 v" + res.LatestVersion + "，无需更新。";
+                        }
+                        Invalidate();
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private void StartHotUpdate(string downloadUrl)
+        {
+            _busy = true;
+            _progress = 0;
+            _btnCheck.Enabled = false;
+            _btnCheck.Text = "下载中...";
+            _lblStatus.ForeColor = Glass.FillBlue;
+            _lblStatus.Text = "正在下载新版本...";
+            _lblNotes.Text = "下载完成后会自动恢复窗口、替换 EXE 并重启（保留 config.json）。";
+            Invalidate();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err;
+                string tmp = Updater.DownloadUpdate(downloadUrl, delegate(int pct)
+                {
+                    if (IsDisposed) return;
+                    try
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            _progress = pct;
+                            _lblStatus.Text = string.Format("正在下载新版本... {0}%", pct);
+                            Invalidate();
+                        });
+                    }
+                    catch { }
+                }, out err);
+
+                if (IsDisposed) return;
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (string.IsNullOrEmpty(tmp))
+                        {
+                            _busy = false;
+                            _progress = -1;
+                            _btnCheck.Enabled = true;
+                            _btnCheck.Text = "重试更新";
+                            _lblStatus.ForeColor = Glass.Destructive;
+                            _lblStatus.Text = err ?? "下载失败";
+                            Invalidate();
+                            return;
+                        }
+                        _progress = 100;
+                        _lblStatus.ForeColor = Glass.OnGreen;
+                        _lblStatus.Text = "下载完成，正在替换并重启...";
+                        Invalidate();
+                        _ctx.BeginHotUpdate(tmp);
+                    });
+                }
+                catch { }
+            });
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            Glass.SetHighQuality(g);
+
+            // Draw app icon nicely
+            if (Glass.AppIcon != null)
+            {
+                try { g.DrawIcon(Glass.AppIcon, new Rectangle(22, 51, 44, 44)); } catch { }
+            }
+
+            // Frosted status card
+            Glass.PaintGlassCard(g, new RectangleF(16, 110, 308, 98), 16f, true);
+
+            // Slim progress bar during download
+            if (_progress >= 0)
+            {
+                RectangleF barBg = new RectangleF(28, 194, 284, 5);
+                using (GraphicsPath bp = Glass.RoundedRect(barBg, 2.5f))
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(30, 0, 136, 255)))
+                    g.FillPath(br, bp);
+                float fw = Math.Max(6f, 284f * (_progress / 100f));
+                RectangleF barFg = new RectangleF(28, 194, fw, 5);
+                using (GraphicsPath fp = Glass.RoundedRect(barFg, 2.5f))
+                using (SolidBrush br = new SolidBrush(Glass.FillBlue))
+                    g.FillPath(br, fp);
+            }
         }
     }
 

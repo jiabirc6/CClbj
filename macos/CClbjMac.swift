@@ -4,6 +4,70 @@ import CryptoKit
 import ServiceManagement
 import Security
 
+// MARK: - App Info & Update Checker
+
+enum AppInfo {
+    static let name = "CClbj"
+    static let version = "1.2.2"
+    static let repoURL = URL(string: "https://github.com/jiabirc6/CClbj")!
+    static let releasesURL = URL(string: "https://github.com/jiabirc6/CClbj/releases/latest")!
+    static let latestAPIURL = URL(string: "https://api.github.com/repos/jiabirc6/CClbj/releases/latest")!
+}
+
+struct GitHubReleaseInfo: Decodable {
+    let tag_name: String
+    let html_url: String?
+}
+
+enum UpdateChecker {
+    static func normalize(_ tag: String) -> String {
+        var s = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("v") { s.removeFirst() }
+        if let dash = s.firstIndex(of: "-") { s = String(s[..<dash]) }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func isNewer(remote: String, local: String) -> Bool {
+        let rp = normalize(remote).split(separator: ".").map { Int($0) ?? 0 }
+        let lp = normalize(local).split(separator: ".").map { Int($0) ?? 0 }
+        let count = max(rp.count, lp.count)
+        for i in 0..<count {
+            let r = i < rp.count ? rp[i] : 0
+            let l = i < lp.count ? lp[i] : 0
+            if r != l { return r > l }
+        }
+        return false
+    }
+
+    static func checkLatest(completion: @escaping (Result<(String, URL, Bool), String>) -> Void) {
+        var req = URLRequest(url: AppInfo.latestAPIURL)
+        req.timeoutInterval = 10
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("\(AppInfo.name)/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if err != nil {
+                DispatchQueue.main.async { completion(.failure("网络连接失败，请检查网络或代理")) }
+                return
+            }
+            if let http = resp as? HTTPURLResponse, http.statusCode == 403 {
+                DispatchQueue.main.async { completion(.failure("GitHub 接口限流，请稍后再试")) }
+                return
+            }
+            guard let data = data,
+                  let info = try? JSONDecoder().decode(GitHubReleaseInfo.self, from: data),
+                  !info.tag_name.isEmpty else {
+                DispatchQueue.main.async { completion(.failure("无法解析版本信息")) }
+                return
+            }
+            let latest = normalize(info.tag_name)
+            let url = info.html_url.flatMap(URL.init(string:)) ?? AppInfo.releasesURL
+            let hasUpdate = isNewer(remote: latest, local: AppInfo.version)
+            DispatchQueue.main.async { completion(.success((latest, url, hasUpdate))) }
+        }.resume()
+    }
+}
+
 // MARK: - Models
 
 struct RuleItem: Codable, Equatable {
@@ -918,6 +982,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         restoreItem.target = self
         menu.addItem(restoreItem)
 
+        let aboutItem = NSMenuItem(title: "关于 / 检查更新...", action: #selector(menuAbout), keyEquivalent: "")
+        aboutItem.target = self
+        menu.addItem(aboutItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "退出并恢复应用", action: #selector(menuQuit), keyEquivalent: "q")
@@ -1041,6 +1109,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuRestore() { _ = manualRestoreAll() }
+
+    @objc private func menuAbout() {
+        let alert = NSAlert()
+        alert.messageText = "CClbj v\(AppInfo.version)"
+        alert.informativeText = "默认零联网，仅在手动点击「检查更新」时请求 GitHub Releases。\nMIT 开源 · https://github.com/jiabirc6/CClbj"
+        alert.addButton(withTitle: "检查更新")
+        alert.addButton(withTitle: "打开 GitHub")
+        alert.addButton(withTitle: "关闭")
+
+        NSApp.activate(ignoringOtherApps: true)
+        let resp = alert.runModal()
+        if resp == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(AppInfo.repoURL)
+        } else if resp == .alertFirstButtonReturn {
+            UpdateChecker.checkLatest { result in
+                let resAlert = NSAlert()
+                switch result {
+                case .success(let (latest, url, hasUpdate)):
+                    if hasUpdate {
+                        resAlert.messageText = "发现新版本 v\(latest)"
+                        resAlert.informativeText = "当前版本为 v\(AppInfo.version)。点击「前往下载」打开 Releases 页面更新（下载后替换并执行 xattr -cr /Applications/CClbj.app）。"
+                        resAlert.addButton(withTitle: "前往下载")
+                        resAlert.addButton(withTitle: "稍后再说")
+                        if resAlert.runModal() == .alertFirstButtonReturn {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } else {
+                        resAlert.messageText = "已是最新版本"
+                        resAlert.informativeText = "当前版本 v\(AppInfo.version)（远端最新 v\(latest)）。"
+                        resAlert.addButton(withTitle: "好")
+                        resAlert.runModal()
+                    }
+                case .failure(let msg):
+                    resAlert.messageText = "检查更新失败"
+                    resAlert.informativeText = msg
+                    resAlert.addButton(withTitle: "打开下载页")
+                    resAlert.addButton(withTitle: "关闭")
+                    if resAlert.runModal() == .alertFirstButtonReturn {
+                        NSWorkspace.shared.open(AppInfo.releasesURL)
+                    }
+                }
+            }
+        }
+    }
 
     @objc private func openSettingsWithAuth() {
         // While locked, disallow opening the settings window; unlock via hotkey only
