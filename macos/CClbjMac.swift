@@ -19,6 +19,10 @@ struct GitHubReleaseInfo: Decodable {
     let html_url: String?
 }
 
+struct UpdateError: Error {
+    let message: String
+}
+
 enum UpdateChecker {
     static func normalize(_ tag: String) -> String {
         var s = tag.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -39,7 +43,7 @@ enum UpdateChecker {
         return false
     }
 
-    static func checkLatest(completion: @escaping (Result<(String, URL, Bool), String>) -> Void) {
+    static func checkLatest(completion: @escaping (Result<(String, URL, Bool), UpdateError>) -> Void) {
         var req = URLRequest(url: AppInfo.latestAPIURL)
         req.timeoutInterval = 10
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -47,17 +51,17 @@ enum UpdateChecker {
 
         URLSession.shared.dataTask(with: req) { data, resp, err in
             if err != nil {
-                DispatchQueue.main.async { completion(.failure("网络连接失败，请检查网络或代理")) }
+                DispatchQueue.main.async { completion(.failure(UpdateError(message: "网络连接失败，请检查网络或代理"))) }
                 return
             }
             if let http = resp as? HTTPURLResponse, http.statusCode == 403 {
-                DispatchQueue.main.async { completion(.failure("GitHub 接口限流，请稍后再试")) }
+                DispatchQueue.main.async { completion(.failure(UpdateError(message: "GitHub 接口限流，请稍后再试"))) }
                 return
             }
             guard let data = data,
                   let info = try? JSONDecoder().decode(GitHubReleaseInfo.self, from: data),
                   !info.tag_name.isEmpty else {
-                DispatchQueue.main.async { completion(.failure("无法解析版本信息")) }
+                DispatchQueue.main.async { completion(.failure(UpdateError(message: "无法解析版本信息"))) }
                 return
             }
             let latest = normalize(info.tag_name)
@@ -1141,9 +1145,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         resAlert.addButton(withTitle: "好")
                         resAlert.runModal()
                     }
-                case .failure(let msg):
+                case .failure(let err):
                     resAlert.messageText = "检查更新失败"
-                    resAlert.informativeText = msg
+                    resAlert.informativeText = err.message
                     resAlert.addButton(withTitle: "打开下载页")
                     resAlert.addButton(withTitle: "关闭")
                     if resAlert.runModal() == .alertFirstButtonReturn {
