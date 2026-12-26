@@ -1092,7 +1092,7 @@ namespace MiniBossKey
 
         public static Color Foreground { get { return IsDark ? Color.FromArgb(238, 244, 247, 255) : Color.FromArgb(228, 12, 14, 22); } }
         public static Color Muted { get { return IsDark ? Color.FromArgb(165, 198, 204, 222) : Color.FromArgb(156, 60, 60, 67); } }
-        public static Color Surface { get { return IsDark ? Color.FromArgb(255, 22, 25, 36) : Color.FromArgb(232, 246, 248, 253); } }
+        public static Color Surface { get { return IsDark ? Color.FromArgb(22, 25, 36) : Color.FromArgb(236, 244, 255); } }
         public static Color CardFill { get { return IsDark ? Color.FromArgb(168, 36, 40, 56) : Color.FromArgb(178, 255, 255, 255); } }
         public static Color CardFillHover { get { return IsDark ? Color.FromArgb(196, 48, 53, 72) : Color.FromArgb(215, 255, 255, 255); } }
         public static Color Separator { get { return IsDark ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(38, 60, 60, 67); } }
