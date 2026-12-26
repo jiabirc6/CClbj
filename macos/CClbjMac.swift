@@ -1,5 +1,6 @@
 import Cocoa
 import Carbon
+import CoreAudio
 import CryptoKit
 import ServiceManagement
 import Security
@@ -8,7 +9,7 @@ import Security
 
 enum AppInfo {
     static let name = "CClbj"
-    static let version = "1.2.2"
+    static let version = "1.3.0"
     static let repoURL = URL(string: "https://github.com/jiabirc6/CClbj")!
     static let releasesURL = URL(string: "https://github.com/jiabirc6/CClbj/releases/latest")!
     static let latestAPIURL = URL(string: "https://api.github.com/repos/jiabirc6/CClbj/releases/latest")!
@@ -91,9 +92,78 @@ struct AppConfig: Codable {
     var passwordSalt: String = ""
     var passwordHash: String = ""
     var startAtLogin: Bool = false
+    var muteOnLock: Bool = false
+    var decoyBundleId: String = ""
+    var decoyAppName: String = ""
+    var tempHideEnabled: Bool = true
+    var themeMode: String = "system"
 
     var hasPassword: Bool {
         !passwordSalt.isEmpty && !passwordHash.isEmpty
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rules = try c.decodeIfPresent([RuleItem].self, forKey: .rules) ?? []
+        hotkeyModifiers = try c.decodeIfPresent(UInt32.self, forKey: .hotkeyModifiers) ?? UInt32(optionKey)
+        hotkeyKeyCode = try c.decodeIfPresent(UInt32.self, forKey: .hotkeyKeyCode) ?? UInt32(kVK_ANSI_B)
+        autoLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLockEnabled) ?? true
+        autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 3
+        requirePassword = try c.decodeIfPresent(Bool.self, forKey: .requirePassword) ?? false
+        passwordSalt = try c.decodeIfPresent(String.self, forKey: .passwordSalt) ?? ""
+        passwordHash = try c.decodeIfPresent(String.self, forKey: .passwordHash) ?? ""
+        startAtLogin = try c.decodeIfPresent(Bool.self, forKey: .startAtLogin) ?? false
+        muteOnLock = try c.decodeIfPresent(Bool.self, forKey: .muteOnLock) ?? false
+        decoyBundleId = try c.decodeIfPresent(String.self, forKey: .decoyBundleId) ?? ""
+        decoyAppName = try c.decodeIfPresent(String.self, forKey: .decoyAppName) ?? ""
+        tempHideEnabled = try c.decodeIfPresent(Bool.self, forKey: .tempHideEnabled) ?? true
+        themeMode = try c.decodeIfPresent(String.self, forKey: .themeMode) ?? "system"
+    }
+}
+
+// MARK: - System Audio Mute (Native CoreAudio)
+
+enum AudioMuteHelper {
+    private static func defaultOutputDevice() -> AudioDeviceID? {
+        var deviceId = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceId)
+        return status == noErr && deviceId != 0 ? deviceId : nil
+    }
+
+    static func isMuted() -> Bool? {
+        guard let dev = defaultOutputDevice() else { return nil }
+        var muted: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(dev, &addr) else { return nil }
+        let status = AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &muted)
+        return status == noErr ? (muted != 0) : nil
+    }
+
+    @discardableResult
+    static func setMuted(_ mute: Bool) -> Bool {
+        guard let dev = defaultOutputDevice() else { return false }
+        var val: UInt32 = mute ? 1 : 0
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(dev, &addr) else { return false }
+        return AudioObjectSetPropertyData(dev, &addr, 0, nil, size, &val) == noErr
     }
 }
 
@@ -296,8 +366,9 @@ enum HotkeyCatalog {
 
 final class GlobalHotKeyManager {
     private var hotKeyRef: EventHotKeyRef?
+    private var tempHideHotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
-    var onHotKey: (() -> Void)?
+    var onHotKey: ((UInt32) -> Void)?
 
     private static weak var sharedInstance: GlobalHotKeyManager?
 
@@ -307,9 +378,22 @@ final class GlobalHotKeyManager {
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        let callback: EventHandlerUPP = { _, _, _ in
+        let callback: EventHandlerUPP = { _, event, _ in
+            var hkID = EventHotKeyID()
+            if let ev = event {
+                GetEventParameter(
+                    ev,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hkID
+                )
+            }
+            let pressedId = hkID.id
             DispatchQueue.main.async {
-                GlobalHotKeyManager.sharedInstance?.onHotKey?()
+                GlobalHotKeyManager.sharedInstance?.onHotKey?(pressedId)
             }
             return noErr
         }
@@ -317,7 +401,7 @@ final class GlobalHotKeyManager {
     }
 
     @discardableResult
-    func register(modifiers: UInt32, keyCode: UInt32) -> Bool {
+    func register(modifiers: UInt32, keyCode: UInt32, tempHideEnabled: Bool) -> Bool {
         unregister()
         let hotKeyID = EventHotKeyID(signature: OSType(0x43434C42), id: 1) // 'CCLB'
         let status = RegisterEventHotKey(
@@ -328,6 +412,17 @@ final class GlobalHotKeyManager {
             0,
             &hotKeyRef
         )
+        if tempHideEnabled {
+            let tempID = EventHotKeyID(signature: OSType(0x43434C42), id: 2)
+            RegisterEventHotKey(
+                UInt32(kVK_ANSI_H),
+                UInt32(optionKey | shiftKey),
+                tempID,
+                GetEventDispatcherTarget(),
+                0,
+                &tempHideHotKeyRef
+            )
+        }
         return status == noErr
     }
 
@@ -335,6 +430,10 @@ final class GlobalHotKeyManager {
         if let ref = hotKeyRef {
             UnregisterEventHotKey(ref)
             hotKeyRef = nil
+        }
+        if let ref = tempHideHotKeyRef {
+            UnregisterEventHotKey(ref)
+            tempHideHotKeyRef = nil
         }
     }
 
@@ -398,6 +497,40 @@ enum AppHider {
             Storage.saveHidden(hidden)
         }
         return count
+    }
+
+    @discardableResult
+    static func hideFrontmost(hidden: inout [HiddenEntry]) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.activationPolicy == .regular,
+              let bid = app.bundleIdentifier,
+              bid != selfBundleId,
+              bid != "com.apple.finder" else {
+            return false
+        }
+        app.hide()
+        let pid = app.processIdentifier
+        if !hidden.contains(where: { $0.pid == pid }) {
+            let formatter = ISO8601DateFormatter()
+            hidden.append(HiddenEntry(
+                bundleId: bid,
+                pid: pid,
+                appName: app.localizedName ?? bid,
+                hiddenAt: formatter.string(from: Date())
+            ))
+            Storage.saveHidden(hidden)
+        }
+        return true
+    }
+
+    static func activateDecoy(bundleId: String) {
+        guard !bundleId.isEmpty else { return }
+        if let app = NSWorkspace.shared.runningApplications.first(where: {
+            $0.bundleIdentifier?.lowercased() == bundleId.lowercased()
+        }) {
+            app.unhide()
+            app.activate(options: .activateIgnoringOtherApps)
+        }
     }
 
     @discardableResult
@@ -524,14 +657,20 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     private var draftRules: [RuleItem] = []
     private var draftSalt: String = ""
     private var draftHash: String = ""
+    private var draftTheme: String = "system"
+    private var decoyChoices: [(bundleId: String, name: String)] = []
 
     private let tableView = NSTableView()
     private let modPopup = NSPopUpButton()
     private let keyPopup = NSPopUpButton()
     private let statusPill = NSTextField(labelWithString: "")
+    private let themeBtn = NSButton(title: "◐ 自动", target: nil, action: nil)
     private let idleSwitch = NSSwitch()
     private let idleField = NSTextField()
     private let idleStepper = NSStepper()
+    private let muteSwitch = NSSwitch()
+    private let tempHideSwitch = NSSwitch()
+    private let decoyPopup = NSPopUpButton()
     private let pwdSwitch = NSSwitch()
     private let pwdBadge = NSTextField(labelWithString: "")
     private let loginSwitch = NSSwitch()
@@ -541,7 +680,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     init(delegate: AppDelegate) {
         self.delegate = delegate
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 486),
             styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -564,6 +703,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         draftRules = cfg.rules
         draftSalt = cfg.passwordSalt
         draftHash = cfg.passwordHash
+        draftTheme = cfg.themeMode
     }
 
     private func makeCard(frame: NSRect) -> NSView {
@@ -574,6 +714,14 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         card.layer?.borderWidth = 1
         card.layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
         return card
+    }
+
+    private func formatThemeLabel(_ mode: String) -> String {
+        switch mode {
+        case "dark": return "☾ 深色"
+        case "light": return "☀ 浅色"
+        default: return "◐ 自动"
+        }
     }
 
     private func buildUI(in win: NSWindow) {
@@ -587,18 +735,25 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         // Header
         let title = NSTextField(labelWithString: "CClbj")
         title.font = NSFont.systemFont(ofSize: 16, weight: .bold)
-        title.frame = NSRect(x: 20, y: 376, width: 64, height: 24)
+        title.frame = NSRect(x: 20, y: 442, width: 64, height: 24)
         fx.addSubview(title)
 
         statusPill.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         statusPill.alignment = .center
         statusPill.wantsLayer = true
         statusPill.layer?.cornerRadius = 10
-        statusPill.frame = NSRect(x: 86, y: 378, width: 120, height: 20)
+        statusPill.frame = NSRect(x: 86, y: 444, width: 120, height: 20)
         fx.addSubview(statusPill)
 
+        themeBtn.target = self
+        themeBtn.action = #selector(cycleTheme)
+        themeBtn.bezelStyle = .rounded
+        themeBtn.font = NSFont.systemFont(ofSize: 11)
+        themeBtn.frame = NSRect(x: 332, y: 440, width: 72, height: 26)
+        fx.addSubview(themeBtn)
+
         // Rules Card
-        let listCard = makeCard(frame: NSRect(x: 16, y: 214, width: 388, height: 150))
+        let listCard = makeCard(frame: NSRect(x: 16, y: 280, width: 388, height: 150))
         fx.addSubview(listCard)
 
         let scroll = NSScrollView(frame: NSRect(x: 8, y: 8, width: 372, height: 134))
@@ -622,55 +777,79 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         let addBtn = NSButton(title: "+ 添加运行中的应用", target: self, action: #selector(openPicker))
         addBtn.bezelStyle = .rounded
         addBtn.bezelColor = .controlAccentColor
-        addBtn.frame = NSRect(x: 16, y: 174, width: 150, height: 30)
+        addBtn.frame = NSRect(x: 16, y: 240, width: 150, height: 30)
         fx.addSubview(addBtn)
 
         let delBtn = NSButton(title: "删除选中", target: self, action: #selector(deleteSelected))
         delBtn.bezelStyle = .rounded
-        delBtn.frame = NSRect(x: 318, y: 174, width: 86, height: 30)
+        delBtn.frame = NSRect(x: 318, y: 240, width: 86, height: 30)
         fx.addSubview(delBtn)
 
-        // Settings Card
-        let card = makeCard(frame: NSRect(x: 16, y: 54, width: 388, height: 112))
+        // Settings Card (5 rows)
+        let card = makeCard(frame: NSRect(x: 16, y: 54, width: 388, height: 178))
         fx.addSubview(card)
 
         // Row 1: Hotkey + Idle
         let hkLbl = NSTextField(labelWithString: "热键")
         hkLbl.textColor = .secondaryLabelColor
-        hkLbl.frame = NSRect(x: 14, y: 78, width: 34, height: 20)
+        hkLbl.frame = NSRect(x: 14, y: 144, width: 34, height: 20)
         card.addSubview(hkLbl)
 
         modPopup.removeAllItems()
         for m in HotkeyCatalog.modifiers { modPopup.addItem(withTitle: m.label) }
-        modPopup.frame = NSRect(x: 48, y: 74, width: 106, height: 26)
+        modPopup.frame = NSRect(x: 48, y: 140, width: 106, height: 26)
         card.addSubview(modPopup)
 
         keyPopup.removeAllItems()
         for k in HotkeyCatalog.keys { keyPopup.addItem(withTitle: k.label) }
-        keyPopup.frame = NSRect(x: 158, y: 74, width: 62, height: 26)
+        keyPopup.frame = NSRect(x: 158, y: 140, width: 62, height: 26)
         card.addSubview(keyPopup)
 
         let idleLbl = NSTextField(labelWithString: "空闲")
         idleLbl.textColor = .secondaryLabelColor
-        idleLbl.frame = NSRect(x: 228, y: 78, width: 32, height: 20)
+        idleLbl.frame = NSRect(x: 228, y: 144, width: 32, height: 20)
         card.addSubview(idleLbl)
 
-        idleSwitch.frame = NSRect(x: 258, y: 75, width: 42, height: 24)
+        idleSwitch.frame = NSRect(x: 258, y: 141, width: 42, height: 24)
         card.addSubview(idleSwitch)
 
         idleField.isEditable = false
         idleField.alignment = .center
-        idleField.frame = NSRect(x: 304, y: 76, width: 42, height: 22)
+        idleField.frame = NSRect(x: 304, y: 142, width: 42, height: 22)
         card.addSubview(idleField)
 
         idleStepper.minValue = 1
         idleStepper.maxValue = 120
         idleStepper.target = self
         idleStepper.action = #selector(stepperChanged)
-        idleStepper.frame = NSRect(x: 348, y: 74, width: 22, height: 26)
+        idleStepper.frame = NSRect(x: 348, y: 140, width: 22, height: 26)
         card.addSubview(idleStepper)
 
-        // Row 2: Password
+        // Row 2: Decoy App + Mute on Lock
+        let decoyLbl = NSTextField(labelWithString: "伪装窗")
+        decoyLbl.textColor = .secondaryLabelColor
+        decoyLbl.frame = NSRect(x: 14, y: 110, width: 44, height: 20)
+        card.addSubview(decoyLbl)
+
+        decoyPopup.frame = NSRect(x: 60, y: 106, width: 158, height: 26)
+        card.addSubview(decoyPopup)
+
+        let muteLbl = NSTextField(labelWithString: "锁定静音")
+        muteLbl.frame = NSRect(x: 270, y: 110, width: 58, height: 20)
+        card.addSubview(muteLbl)
+
+        muteSwitch.frame = NSRect(x: 332, y: 107, width: 42, height: 24)
+        card.addSubview(muteSwitch)
+
+        // Row 3: Temp Hide Current App
+        let tempLbl = NSTextField(labelWithString: "临时隐藏当前应用（快捷键 ⌥ ⇧ H）")
+        tempLbl.frame = NSRect(x: 14, y: 76, width: 280, height: 20)
+        card.addSubview(tempLbl)
+
+        tempHideSwitch.frame = NSRect(x: 332, y: 73, width: 42, height: 24)
+        card.addSubview(tempHideSwitch)
+
+        // Row 4: Password
         let pwdLbl = NSTextField(labelWithString: "密码解锁")
         pwdLbl.frame = NSRect(x: 14, y: 44, width: 58, height: 20)
         card.addSubview(pwdLbl)
@@ -693,7 +872,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         pwdBadge.frame = NSRect(x: 260, y: 44, width: 114, height: 18)
         card.addSubview(pwdBadge)
 
-        // Row 3: Login item
+        // Row 5: Login item
         let loginLbl = NSTextField(labelWithString: "开机自启")
         loginLbl.frame = NSRect(x: 14, y: 12, width: 58, height: 20)
         card.addSubview(loginLbl)
@@ -732,6 +911,39 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         refreshFields()
     }
 
+    private func populateDecoyPopup(selectedBundleId: String, selectedName: String) {
+        decoyChoices = [("", "关闭")]
+        var seen = Set<String>()
+        if !selectedBundleId.isEmpty {
+            seen.insert(selectedBundleId.lowercased())
+            decoyChoices.append((selectedBundleId, selectedName.isEmpty ? selectedBundleId : selectedName))
+        }
+        for app in AppHider.runningRegularApps() {
+            if let bid = app.bundleIdentifier, seen.insert(bid.lowercased()).inserted {
+                decoyChoices.append((bid, app.localizedName ?? bid))
+            }
+        }
+        decoyPopup.removeAllItems()
+        for item in decoyChoices {
+            decoyPopup.addItem(withTitle: item.name)
+        }
+        if let idx = decoyChoices.firstIndex(where: { $0.bundleId.lowercased() == selectedBundleId.lowercased() }) {
+            decoyPopup.selectItem(at: idx)
+        } else {
+            decoyPopup.selectItem(at: 0)
+        }
+    }
+
+    @objc private func cycleTheme() {
+        switch draftTheme {
+        case "system": draftTheme = "dark"
+        case "dark": draftTheme = "light"
+        default: draftTheme = "system"
+        }
+        themeBtn.title = formatThemeLabel(draftTheme)
+        delegate.applyTheme(draftTheme)
+    }
+
     func refreshFields() {
         let cfg = delegate.config
         if let mi = HotkeyCatalog.modifiers.firstIndex(where: { $0.mask == cfg.hotkeyModifiers }) {
@@ -743,6 +955,10 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         idleSwitch.state = cfg.autoLockEnabled ? .on : .off
         idleStepper.integerValue = max(1, min(120, cfg.autoLockMinutes))
         idleField.stringValue = "\(idleStepper.integerValue)"
+        muteSwitch.state = cfg.muteOnLock ? .on : .off
+        tempHideSwitch.state = cfg.tempHideEnabled ? .on : .off
+        populateDecoyPopup(selectedBundleId: cfg.decoyBundleId, selectedName: cfg.decoyAppName)
+        themeBtn.title = formatThemeLabel(draftTheme)
         pwdSwitch.state = cfg.requirePassword ? .on : .off
         loginSwitch.state = cfg.startAtLogin ? .on : .off
         updateBadges()
@@ -863,6 +1079,14 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         updated.hotkeyKeyCode = HotkeyCatalog.keys[ki].code
         updated.autoLockEnabled = (idleSwitch.state == .on)
         updated.autoLockMinutes = idleStepper.integerValue
+        updated.muteOnLock = (muteSwitch.state == .on)
+        updated.tempHideEnabled = (tempHideSwitch.state == .on)
+        let di = decoyPopup.indexOfSelectedItem
+        if di >= 0 && di < decoyChoices.count {
+            updated.decoyBundleId = decoyChoices[di].bundleId
+            updated.decoyAppName = decoyChoices[di].bundleId.isEmpty ? "" : decoyChoices[di].name
+        }
+        updated.themeMode = draftTheme
         updated.requirePassword = (pwdSwitch.state == .on)
         updated.passwordSalt = draftSalt
         updated.passwordHash = draftHash
@@ -911,6 +1135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     var config = Storage.loadConfig()
     private var hidden: [HiddenEntry] = Storage.loadHidden()
+    private var mutedByBoss = false
     private(set) var locked = false
     private var paused = false
     private(set) var hotkeyOk = false
@@ -918,10 +1143,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        applyTheme(config.themeMode)
         setupMenuBar()
 
-        hotKeyManager.onHotKey = { [weak self] in
-            self?.toggleLock()
+        hotKeyManager.onHotKey = { [weak self] id in
+            guard let self = self else { return }
+            if id == 2 {
+                if !self.locked {
+                    AppHider.hideFrontmost(hidden: &self.hidden)
+                }
+            } else {
+                self.toggleLock()
+            }
         }
         applyHotkey()
 
@@ -945,6 +1178,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sweepTimer?.invalidate()
         hotKeyManager.unregister()
         AppHider.restoreAll(&hidden)
+        restoreAudioIfNeeded()
+    }
+
+    func applyTheme(_ mode: String) {
+        switch mode {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: NSApp.appearance = nil
+        }
+    }
+
+    private func restoreAudioIfNeeded() {
+        if mutedByBoss {
+            AudioMuteHelper.setMuted(false)
+            mutedByBoss = false
+        }
     }
 
     private func setupMenuBar() {
@@ -1000,7 +1249,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyHotkey() {
-        hotkeyOk = hotKeyManager.register(modifiers: config.hotkeyModifiers, keyCode: config.hotkeyKeyCode)
+        hotkeyOk = hotKeyManager.register(
+            modifiers: config.hotkeyModifiers,
+            keyCode: config.hotkeyKeyCode,
+            tempHideEnabled: config.tempHideEnabled
+        )
     }
 
     private func applyLoginItem(_ enabled: Bool) {
@@ -1017,6 +1270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func saveAndApply(_ updated: AppConfig) {
         config = updated
         Storage.saveConfig(config)
+        applyTheme(config.themeMode)
         applyHotkey()
         applyLoginItem(config.startAtLogin)
         rebuildMenu()
@@ -1045,7 +1299,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         settingsController?.window?.orderOut(nil)
+        if config.muteOnLock {
+            if AudioMuteHelper.isMuted() == false {
+                if AudioMuteHelper.setMuted(true) {
+                    mutedByBoss = true
+                }
+            }
+        }
         AppHider.hideMatching(rules: config.rules, hidden: &hidden)
+        if !config.decoyBundleId.isEmpty {
+            AppHider.activateDecoy(bundleId: config.decoyBundleId)
+        }
         locked = true
         sweepTimer?.invalidate()
         let st = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -1092,6 +1356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sweepTimer = nil
         locked = false
         let count = AppHider.restoreAll(&hidden)
+        restoreAudioIfNeeded()
         updateStatusIcon()
         rebuildMenu()
         return count
@@ -1101,7 +1366,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if locked {
             return tryUnlock()
         }
-        return AppHider.restoreAll(&hidden)
+        let count = AppHider.restoreAll(&hidden)
+        restoreAudioIfNeeded()
+        return count
     }
 
     @objc private func menuToggle() { toggleLock() }

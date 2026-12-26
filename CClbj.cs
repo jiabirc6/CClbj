@@ -20,7 +20,7 @@ namespace MiniBossKey
     static class AppInfo
     {
         public const string Name = "CClbj";
-        public const string Version = "1.2.2";
+        public const string Version = "1.3.0";
         public const string RepoUrl = "https://github.com/jiabirc6/CClbj";
         public const string ReleasesUrl = "https://github.com/jiabirc6/CClbj/releases/latest";
         public const string LatestApiUrl = "https://api.github.com/repos/jiabirc6/CClbj/releases/latest";
@@ -302,6 +302,9 @@ namespace MiniBossKey
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool ReleaseCapture();
@@ -314,10 +317,17 @@ namespace MiniBossKey
         public const int HT_CAPTION = 0x2;
         public const int SW_HIDE = 0;
         public const int SW_SHOW = 5;
+        public const int SW_RESTORE = 9;
         public const uint GW_OWNER = 4;
         public const int GWL_EXSTYLE = -20;
         public const int WS_EX_APPWINDOW = 0x00040000;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
+
+        public const int VK_MBUTTON = 0x04;
+        public const int VK_XBUTTON1 = 0x05;
+        public const int VK_XBUTTON2 = 0x06;
+        public const int VK_CONTROL = 0x11;
+        public const int VK_MENU = 0x12;
 
         public const uint MOD_ALT = 0x0001;
         public const uint MOD_CONTROL = 0x0002;
@@ -328,6 +338,9 @@ namespace MiniBossKey
         {
             try
             {
+                // Sync Win11 immersive dark mode frame attribute
+                int useDark = Glass.IsDark ? 1 : 0;
+                DwmSetWindowAttribute(f.Handle, 20, ref useDark, sizeof(int));
                 // Use native Win11 hardware anti-aliased rounded corners (8px) with zero Region notch mismatch
                 int pref = 2; // DWMWCP_ROUND
                 DwmSetWindowAttribute(f.Handle, 33, ref pref, sizeof(int));
@@ -373,6 +386,104 @@ namespace MiniBossKey
             StringBuilder sb = new StringBuilder(256);
             GetClassName(hWnd, sb, sb.Capacity);
             return sb.ToString();
+        }
+    }
+
+    // Native Windows Core Audio master mute control (zero external dependencies)
+    static class AudioControl
+    {
+        [ComImport]
+        [Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+        private class MMDeviceEnumeratorCom { }
+
+        [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            int NotImpl1();
+            [PreserveSig]
+            int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+        }
+
+        [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            [PreserveSig]
+            int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+        }
+
+        [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioEndpointVolume
+        {
+            int RegisterControlChangeNotify(IntPtr pNotify);
+            int UnregisterControlChangeNotify(IntPtr pNotify);
+            int GetChannelCount(out int pnChannelCount);
+            int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+            int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+            int GetMasterVolumeLevel(out float pfLevelDB);
+            int GetMasterVolumeLevelScalar(out float pfLevel);
+            int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+            int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+            int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+            int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+            [PreserveSig]
+            int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
+            [PreserveSig]
+            int GetMute([MarshalAs(UnmanagedType.Bool)] out bool pbMute);
+        }
+
+        private static IAudioEndpointVolume GetVolumeInterface()
+        {
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            try
+            {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                if (enumerator.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null)
+                    return null;
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                object obj;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0)
+                    return null;
+                return obj as IAudioEndpointVolume;
+            }
+            catch { return null; }
+            finally
+            {
+                if (device != null) try { Marshal.ReleaseComObject(device); } catch { }
+                if (enumerator != null) try { Marshal.ReleaseComObject(enumerator); } catch { }
+            }
+        }
+
+        public static bool GetMasterMute(out bool muted)
+        {
+            muted = false;
+            IAudioEndpointVolume vol = GetVolumeInterface();
+            if (vol == null) return false;
+            try
+            {
+                return vol.GetMute(out muted) == 0;
+            }
+            catch { return false; }
+            finally
+            {
+                try { Marshal.ReleaseComObject(vol); } catch { }
+            }
+        }
+
+        public static bool SetMasterMute(bool mute)
+        {
+            IAudioEndpointVolume vol = GetVolumeInterface();
+            if (vol == null) return false;
+            try
+            {
+                Guid ctx = Guid.Empty;
+                return vol.SetMute(mute, ref ctx) == 0;
+            }
+            catch { return false; }
+            finally
+            {
+                try { Marshal.ReleaseComObject(vol); } catch { }
+            }
         }
     }
 
@@ -440,6 +551,11 @@ namespace MiniBossKey
         [DataMember] public string PasswordHash { get; set; }
         [DataMember] public int PasswordIterations { get; set; }
         [DataMember] public bool StartWithWindows { get; set; }
+        [DataMember] public bool MuteOnLock { get; set; }
+        [DataMember] public string DecoyProcess { get; set; }
+        [DataMember] public string QuickTrigger { get; set; }
+        [DataMember] public bool TempHideEnabled { get; set; }
+        [DataMember] public string ThemeMode { get; set; }
 
         public static AppConfig CreateDefault()
         {
@@ -454,6 +570,11 @@ namespace MiniBossKey
             cfg.PasswordHash = string.Empty;
             cfg.PasswordIterations = Crypto.CurrentIterations;
             cfg.StartWithWindows = false;
+            cfg.MuteOnLock = false;
+            cfg.DecoyProcess = string.Empty;
+            cfg.QuickTrigger = "none";
+            cfg.TempHideEnabled = true;
+            cfg.ThemeMode = "system";
             return cfg;
         }
 
@@ -468,6 +589,9 @@ namespace MiniBossKey
             if (PasswordHash == null) PasswordHash = string.Empty;
             // Keep existing configs without PasswordIterations compatible with legacy 10,000 rounds
             if (PasswordIterations <= 0) PasswordIterations = Crypto.LegacyIterations;
+            if (DecoyProcess == null) DecoyProcess = string.Empty;
+            if (string.IsNullOrEmpty(QuickTrigger)) QuickTrigger = "none";
+            if (ThemeMode != "light" && ThemeMode != "dark" && ThemeMode != "system") ThemeMode = "system";
         }
 
         public bool HasPassword()
@@ -500,6 +624,7 @@ namespace MiniBossKey
     public class HiddenState
     {
         [DataMember] public List<HiddenEntry> Entries { get; set; }
+        [DataMember] public bool MutedByBoss { get; set; }
     }
 
     static class Storage
@@ -580,24 +705,36 @@ namespace MiniBossKey
             SaveJson<AppConfig>(ConfigPath, cfg);
         }
 
-        public static List<HiddenEntry> LoadHiddenState()
+        public static HiddenState LoadHiddenStateFull()
         {
             HiddenState st = LoadJson<HiddenState>(HiddenStatePath);
-            if (st == null || st.Entries == null) return new List<HiddenEntry>();
-            return st.Entries;
+            if (st == null) st = new HiddenState();
+            if (st.Entries == null) st.Entries = new List<HiddenEntry>();
+            return st;
+        }
+
+        public static List<HiddenEntry> LoadHiddenState()
+        {
+            return LoadHiddenStateFull().Entries;
         }
 
         public static void SaveHiddenState(List<HiddenEntry> entries)
         {
+            SaveHiddenState(entries, false);
+        }
+
+        public static void SaveHiddenState(List<HiddenEntry> entries, bool mutedByBoss)
+        {
             try
             {
-                if (entries == null || entries.Count == 0)
+                if ((entries == null || entries.Count == 0) && !mutedByBoss)
                 {
                     if (File.Exists(HiddenStatePath)) File.Delete(HiddenStatePath);
                     return;
                 }
                 HiddenState st = new HiddenState();
-                st.Entries = entries;
+                st.Entries = entries ?? new List<HiddenEntry>();
+                st.MutedByBoss = mutedByBoss;
                 SaveJson<HiddenState>(HiddenStatePath, st);
             }
             catch { }
@@ -824,6 +961,74 @@ namespace MiniBossKey
             return newlyHidden;
         }
 
+        public static bool HideSingleWindow(IntPtr hWnd, List<HiddenEntry> hidden, bool mutedByBoss, out string hiddenName)
+        {
+            hiddenName = string.Empty;
+            if (hWnd == IntPtr.Zero || !IsCandidateWindow(hWnd, false)) return false;
+
+            uint pid;
+            Native.GetWindowThreadProcessId(hWnd, out pid);
+            string pname = GetProcessNameSafe(pid);
+            if (string.IsNullOrEmpty(pname)) return false;
+
+            string title = Native.GetText(hWnd);
+            Native.ShowWindow(hWnd, Native.SW_HIDE);
+            if (Native.IsWindowVisible(hWnd)) return false;
+
+            long key = hWnd.ToInt64();
+            bool exists = false;
+            for (int i = 0; i < hidden.Count; i++)
+            {
+                if (hidden[i].Hwnd == key) { exists = true; break; }
+            }
+            if (!exists)
+            {
+                HiddenEntry entry = new HiddenEntry();
+                entry.Hwnd = key;
+                entry.ProcessId = pid;
+                entry.ProcessName = pname;
+                entry.Title = title;
+                entry.HiddenAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                hidden.Add(entry);
+                Storage.SaveHiddenState(hidden, mutedByBoss);
+            }
+            hiddenName = string.IsNullOrEmpty(title) ? pname : pname;
+            return true;
+        }
+
+        public static void ActivateDecoyProcess(string processName)
+        {
+            if (string.IsNullOrWhiteSpace(processName)) return;
+            string target = processName.Trim();
+            if (target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                target = target.Substring(0, target.Length - 4);
+
+            IntPtr found = IntPtr.Zero;
+            Native.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (!IsCandidateWindow(hWnd, true)) return true;
+                uint pid;
+                Native.GetWindowThreadProcessId(hWnd, out pid);
+                string pname = GetProcessNameSafe(pid);
+                if (string.Equals(pname, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    found = hWnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (found != IntPtr.Zero)
+            {
+                try
+                {
+                    if (Native.IsIconic(found)) Native.ShowWindow(found, Native.SW_RESTORE);
+                    Native.SetForegroundWindow(found);
+                }
+                catch { }
+            }
+        }
+
         public static int RestoreAll(List<HiddenEntry> entries)
         {
             if (entries == null || entries.Count == 0) return 0;
@@ -849,25 +1054,61 @@ namespace MiniBossKey
         }
     }
 
-    // Faithful visual language derived from 0kzh/glisse (iOS 26 Liquid Glass light tokens)
+    // Faithful visual language derived from 0kzh/glisse (iOS 26 Liquid Glass light & dark tokens)
     static class Glass
     {
-        public static readonly Color Foreground = Color.FromArgb(228, 12, 14, 22);       // rgb(0 0 0 / 0.88)
-        public static readonly Color Muted = Color.FromArgb(156, 60, 60, 67);           // rgb(60 60 67 / 0.6)
-        public static readonly Color Surface = Color.FromArgb(232, 246, 248, 253);      // airy frosted base
-        public static readonly Color CardFill = Color.FromArgb(178, 255, 255, 255);     // --lg-glass
-        public static readonly Color CardFillHover = Color.FromArgb(215, 255, 255, 255);
-        public static readonly Color Separator = Color.FromArgb(38, 60, 60, 67);        // --lg-separator
-        public static readonly Color Edge = Color.FromArgb(24, 0, 0, 0);                // --lg-edge
-        public static readonly Color TrackOff = Color.FromArgb(62, 60, 60, 67);         // --lg-track
+        public static bool IsDark { get; private set; }
+        public static string CurrentThemeMode { get; private set; }
+
+        static Glass()
+        {
+            CurrentThemeMode = "system";
+            IsDark = IsSystemDark();
+        }
+
+        public static bool IsSystemDark()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("AppsUseLightTheme");
+                        if (val is int) return ((int)val) == 0;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void ApplyTheme(string mode)
+        {
+            if (mode != "light" && mode != "dark") mode = "system";
+            CurrentThemeMode = mode;
+            IsDark = (mode == "dark") || (mode == "system" && IsSystemDark());
+        }
+
+        public static Color Foreground { get { return IsDark ? Color.FromArgb(238, 244, 247, 255) : Color.FromArgb(228, 12, 14, 22); } }
+        public static Color Muted { get { return IsDark ? Color.FromArgb(165, 198, 204, 222) : Color.FromArgb(156, 60, 60, 67); } }
+        public static Color Surface { get { return IsDark ? Color.FromArgb(255, 22, 25, 36) : Color.FromArgb(232, 246, 248, 253); } }
+        public static Color CardFill { get { return IsDark ? Color.FromArgb(168, 36, 40, 56) : Color.FromArgb(178, 255, 255, 255); } }
+        public static Color CardFillHover { get { return IsDark ? Color.FromArgb(196, 48, 53, 72) : Color.FromArgb(215, 255, 255, 255); } }
+        public static Color Separator { get { return IsDark ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(38, 60, 60, 67); } }
+        public static Color Edge { get { return IsDark ? Color.FromArgb(52, 0, 0, 0) : Color.FromArgb(24, 0, 0, 0); } }
+        public static Color TrackOff { get { return IsDark ? Color.FromArgb(90, 120, 124, 144) : Color.FromArgb(62, 60, 60, 67); } }
         public static readonly Color OnGreen = Color.FromArgb(52, 199, 89);             // #34c759 (--lg-on)
+        public static Color OnGreenText { get { return IsDark ? Color.FromArgb(72, 222, 112) : Color.FromArgb(24, 150, 58); } }
         public static readonly Color FillBlue = Color.FromArgb(0, 136, 255);            // #0088ff (--lg-fill)
         public static readonly Color FillBlueHover = Color.FromArgb(22, 150, 255);
         public static readonly Color FillBlueDown = Color.FromArgb(0, 114, 220);
         public static readonly Color Destructive = Color.FromArgb(255, 56, 60);         // #ff383c (--lg-destructive)
         public static readonly Color Purple = Color.FromArgb(175, 82, 222);             // iOS purple for title badge
-        public static readonly Color ScrollThumb = Color.FromArgb(88, 60, 60, 67);
-        public static readonly Color ScrollThumbHover = Color.FromArgb(140, 60, 60, 67);
+        public static Color ScrollThumb { get { return IsDark ? Color.FromArgb(115, 210, 216, 236) : Color.FromArgb(88, 60, 60, 67); } }
+        public static Color ScrollThumbHover { get { return IsDark ? Color.FromArgb(175, 225, 232, 248) : Color.FromArgb(140, 60, 60, 67); } }
+        public static Color InputBack { get { return IsDark ? Color.FromArgb(255, 34, 38, 52) : Color.FromArgb(248, 250, 255); } }
+        public static Color MenuBack { get { return IsDark ? Color.FromArgb(255, 32, 36, 48) : Color.FromArgb(248, 250, 254); } }
 
         private static readonly Dictionary<int, Font> FontCache = new Dictionary<int, Font>();
         private static Icon _cachedAppIcon;
@@ -932,6 +1173,32 @@ namespace MiniBossKey
         public static void PaintBackdrop(Graphics g, int w, int h)
         {
             Rectangle rect = new Rectangle(0, 0, Math.Max(1, w), Math.Max(1, h));
+            if (IsDark)
+            {
+                using (LinearGradientBrush baseGrad = new LinearGradientBrush(
+                    rect,
+                    Color.FromArgb(18, 22, 34),
+                    Color.FromArgb(25, 21, 38),
+                    125f))
+                {
+                    g.FillRectangle(baseGrad, rect);
+                }
+
+                PaintGlowOrb(g, w * 0.14f, h * 0.10f, Math.Max(w, h) * 0.58f, Color.FromArgb(72, 36, 108, 224));
+                PaintGlowOrb(g, w * 0.90f, h * 0.22f, Math.Max(w, h) * 0.52f, Color.FromArgb(68, 124, 68, 218));
+                PaintGlowOrb(g, w * 0.78f, h * 0.92f, Math.Max(w, h) * 0.55f, Color.FromArgb(56, 26, 154, 146));
+                PaintGlowOrb(g, w * 0.12f, h * 0.88f, Math.Max(w, h) * 0.48f, Color.FromArgb(48, 168, 72, 128));
+
+                using (GraphicsPath border = RoundedRect(new RectangleF(0.6f, 0.6f, w - 1.2f, h - 1.2f), 8f))
+                using (Pen rim = new Pen(Color.FromArgb(42, 255, 255, 255), 1.0f))
+                using (Pen outer = new Pen(Color.FromArgb(90, 0, 0, 0), 0.8f))
+                {
+                    g.DrawPath(rim, border);
+                    g.DrawPath(outer, border);
+                }
+                return;
+            }
+
             using (LinearGradientBrush baseGrad = new LinearGradientBrush(
                 rect,
                 Color.FromArgb(236, 244, 255),
@@ -977,27 +1244,23 @@ namespace MiniBossKey
             {
                 RectangleF sh = new RectangleF(rect.X, rect.Y + 2f, rect.Width, rect.Height);
                 using (GraphicsPath sp = RoundedRect(sh, radius))
-                using (SolidBrush sb = new SolidBrush(Color.FromArgb(18, 22, 36, 60)))
+                using (SolidBrush sb = new SolidBrush(IsDark ? Color.FromArgb(54, 0, 0, 0) : Color.FromArgb(18, 22, 36, 60)))
                     g.FillPath(sb, sp);
             }
 
             using (GraphicsPath path = RoundedRect(rect, radius))
             {
-                using (LinearGradientBrush fill = new LinearGradientBrush(
-                    rect,
-                    Color.FromArgb(204, 255, 255, 255),
-                    Color.FromArgb(148, 255, 255, 255),
-                    90f))
+                Color cTop = IsDark ? Color.FromArgb(175, 42, 46, 64) : Color.FromArgb(204, 255, 255, 255);
+                Color cBot = IsDark ? Color.FromArgb(148, 28, 32, 46) : Color.FromArgb(148, 255, 255, 255);
+                using (LinearGradientBrush fill = new LinearGradientBrush(rect, cTop, cBot, 90f))
                 {
                     g.FillPath(fill, path);
                 }
 
                 // Specular top-to-bottom rim highlight characteristic of Liquid Glass
-                using (LinearGradientBrush rimGrad = new LinearGradientBrush(
-                    rect,
-                    Color.FromArgb(235, 255, 255, 255),
-                    Color.FromArgb(85, 255, 255, 255),
-                    90f))
+                Color rTop = IsDark ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(235, 255, 255, 255);
+                Color rBot = IsDark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(85, 255, 255, 255);
+                using (LinearGradientBrush rimGrad = new LinearGradientBrush(rect, rTop, rBot, 90f))
                 using (Pen rimPen = new Pen(rimGrad, 1.2f))
                 {
                     RectangleF inner = new RectangleF(rect.X + 0.7f, rect.Y + 0.7f, rect.Width - 1.4f, rect.Height - 1.4f);
@@ -1161,17 +1424,30 @@ namespace MiniBossKey
                 }
                 else
                 {
-                    Color top = _down ? Color.FromArgb(212, 224, 232, 242) : (_hover ? Color.FromArgb(236, 255, 255, 255) : Color.FromArgb(196, 255, 255, 255));
-                    Color bot = _down ? Color.FromArgb(192, 215, 224, 238) : (_hover ? Color.FromArgb(204, 246, 248, 254) : Color.FromArgb(156, 248, 250, 255));
+                    Color top, bot, shineC, edgeC;
+                    if (Glass.IsDark)
+                    {
+                        top = _down ? Color.FromArgb(196, 54, 60, 82) : (_hover ? Color.FromArgb(210, 68, 76, 102) : Color.FromArgb(182, 52, 58, 78));
+                        bot = _down ? Color.FromArgb(182, 42, 46, 64) : (_hover ? Color.FromArgb(192, 54, 60, 82) : Color.FromArgb(164, 38, 43, 60));
+                        shineC = Color.FromArgb(42, 255, 255, 255);
+                        edgeC = Color.FromArgb(65, 0, 0, 0);
+                    }
+                    else
+                    {
+                        top = _down ? Color.FromArgb(212, 224, 232, 242) : (_hover ? Color.FromArgb(236, 255, 255, 255) : Color.FromArgb(196, 255, 255, 255));
+                        bot = _down ? Color.FromArgb(192, 215, 224, 238) : (_hover ? Color.FromArgb(204, 246, 248, 254) : Color.FromArgb(156, 248, 250, 255));
+                        shineC = Color.FromArgb(215, 255, 255, 255);
+                        edgeC = Color.FromArgb(26, 0, 0, 0);
+                    }
                     using (LinearGradientBrush fill = new LinearGradientBrush(r, top, bot, 90f))
                         g.FillPath(fill, path);
-                    using (Pen shine = new Pen(Color.FromArgb(215, 255, 255, 255), 1.0f))
+                    using (Pen shine = new Pen(shineC, 1.0f))
                     {
                         RectangleF ir = new RectangleF(r.X + 0.8f, r.Y + 0.8f, r.Width - 1.6f, r.Height - 1.6f);
                         using (GraphicsPath ip = Glass.RoundedRect(ir, Math.Max(1f, rad - 0.8f)))
                             g.DrawPath(shine, ip);
                     }
-                    using (Pen edge = new Pen(Color.FromArgb(26, 0, 0, 0), 0.85f))
+                    using (Pen edge = new Pen(edgeC, 0.85f))
                         g.DrawPath(edge, path);
                 }
 
@@ -1337,10 +1613,17 @@ namespace MiniBossKey
         {
             base.OnClick(e);
             if (_menu.Items.Count == 0) RebuildMenu();
+            _menu.BackColor = Glass.MenuBack;
+            _menu.ForeColor = Glass.Foreground;
             for (int i = 0; i < _menu.Items.Count; i++)
             {
                 ToolStripMenuItem mi = _menu.Items[i] as ToolStripMenuItem;
-                if (mi != null) mi.Checked = (i == _selectedIndex);
+                if (mi != null)
+                {
+                    mi.Checked = (i == _selectedIndex);
+                    mi.BackColor = Glass.MenuBack;
+                    mi.ForeColor = Glass.Foreground;
+                }
             }
             _menu.Show(this, new Point(0, Height + 2));
         }
@@ -1352,10 +1635,14 @@ namespace MiniBossKey
             RectangleF r = new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f);
             using (GraphicsPath path = Glass.RoundedRect(r, r.Height * 0.5f))
             {
-                Color bg = _hover ? Color.FromArgb(236, 255, 255, 255) : Color.FromArgb(196, 255, 255, 255);
+                Color bg = Glass.IsDark
+                    ? (_hover ? Color.FromArgb(210, 66, 72, 98) : Color.FromArgb(182, 50, 56, 76))
+                    : (_hover ? Color.FromArgb(236, 255, 255, 255) : Color.FromArgb(196, 255, 255, 255));
+                Color rimC = Glass.IsDark ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(215, 255, 255, 255);
+                Color edgeC = Glass.IsDark ? Color.FromArgb(65, 0, 0, 0) : Color.FromArgb(26, 0, 0, 0);
                 using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, path);
-                using (Pen rim = new Pen(Color.FromArgb(215, 255, 255, 255), 1.0f)) g.DrawPath(rim, path);
-                using (Pen edge = new Pen(Color.FromArgb(26, 0, 0, 0), 0.85f)) g.DrawPath(edge, path);
+                using (Pen rim = new Pen(rimC, 1.0f)) g.DrawPath(rim, path);
+                using (Pen edge = new Pen(edgeC, 0.85f)) g.DrawPath(edge, path);
             }
 
             string text = SelectedItem != null ? SelectedItem.ToString() : string.Empty;
@@ -1429,24 +1716,26 @@ namespace MiniBossKey
             RectangleF r = new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f);
             using (GraphicsPath path = Glass.RoundedRect(r, r.Height * 0.5f))
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(198, 255, 255, 255)))
+                Color bg = Glass.IsDark ? Color.FromArgb(182, 50, 56, 76) : Color.FromArgb(198, 255, 255, 255);
+                Color hoverBg = Glass.IsDark ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0);
+                using (SolidBrush b = new SolidBrush(bg))
                     g.FillPath(b, path);
                 if (_hoverPart == 1)
                 {
                     g.SetClip(path);
-                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
+                    using (SolidBrush hb = new SolidBrush(hoverBg))
                         g.FillRectangle(hb, 0, 0, 25, Height);
                     g.ResetClip();
                 }
                 else if (_hoverPart == 2)
                 {
                     g.SetClip(path);
-                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
+                    using (SolidBrush hb = new SolidBrush(hoverBg))
                         g.FillRectangle(hb, Width - 25, 0, 25, Height);
                     g.ResetClip();
                 }
-                using (Pen rim = new Pen(Color.FromArgb(215, 255, 255, 255), 1.0f)) g.DrawPath(rim, path);
-                using (Pen edge = new Pen(Color.FromArgb(26, 0, 0, 0), 0.85f)) g.DrawPath(edge, path);
+                using (Pen rim = new Pen(Glass.IsDark ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(215, 255, 255, 255), 1.0f)) g.DrawPath(rim, path);
+                using (Pen edge = new Pen(Glass.IsDark ? Color.FromArgb(65, 0, 0, 0) : Color.FromArgb(26, 0, 0, 0), 0.85f)) g.DrawPath(edge, path);
             }
 
             using (Pen sep = new Pen(Glass.Separator, 1.0f))
@@ -1474,12 +1763,19 @@ namespace MiniBossKey
             Padding = new Padding(10, 5, 10, 5);
             Inner = new TextBox();
             Inner.BorderStyle = BorderStyle.None;
-            Inner.BackColor = Color.FromArgb(248, 250, 255);
+            Inner.BackColor = Glass.InputBack;
             Inner.ForeColor = Glass.Foreground;
             Inner.Font = Glass.MakeFont(9.0f, FontStyle.Regular);
             Inner.GotFocus += delegate { Invalidate(); };
             Inner.LostFocus += delegate { Invalidate(); };
             Controls.Add(Inner);
+        }
+
+        public void SyncTheme()
+        {
+            Inner.BackColor = Glass.InputBack;
+            Inner.ForeColor = Glass.Foreground;
+            Invalidate();
         }
 
         protected override void OnResize(EventArgs e)
@@ -1496,9 +1792,10 @@ namespace MiniBossKey
             RectangleF r = new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f);
             using (GraphicsPath path = Glass.RoundedRect(r, r.Height * 0.5f))
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(248, 250, 255)))
+                using (SolidBrush b = new SolidBrush(Glass.InputBack))
                     g.FillPath(b, path);
-                using (Pen edge = new Pen(Inner.Focused ? Glass.FillBlue : Color.FromArgb(30, 0, 0, 0), Inner.Focused ? 1.4f : 0.9f))
+                Color idleEdge = Glass.IsDark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(30, 0, 0, 0);
+                using (Pen edge = new Pen(Inner.Focused ? Glass.FillBlue : idleEdge, Inner.Focused ? 1.4f : 0.9f))
                     g.DrawPath(edge, path);
             }
         }
@@ -1698,7 +1995,7 @@ namespace MiniBossKey
                     else if (i == _hoverIndex)
                     {
                         using (GraphicsPath rp = Glass.RoundedRect(row, 9f))
-                        using (SolidBrush hb = new SolidBrush(Color.FromArgb(14, 0, 0, 0)))
+                        using (SolidBrush hb = new SolidBrush(Glass.IsDark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0)))
                             g.FillPath(hb, rp);
                     }
 
@@ -1845,7 +2142,7 @@ namespace MiniBossKey
                     if (isChecked || i == _hoverIndex)
                     {
                         using (GraphicsPath rp = Glass.RoundedRect(new RectangleF(5f, y + 2f, Width - 18f, RowHeight - 4f), 9f))
-                        using (SolidBrush b = new SolidBrush(isChecked ? Color.FromArgb(26, 0, 136, 255) : Color.FromArgb(14, 0, 0, 0)))
+                        using (SolidBrush b = new SolidBrush(isChecked ? Color.FromArgb(30, 0, 136, 255) : (Glass.IsDark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0))))
                             g.FillPath(b, rp);
                     }
 
@@ -1946,7 +2243,7 @@ namespace MiniBossKey
             using (SolidBrush sh = new SolidBrush(Color.FromArgb(24, 0, 0, 0)))
                 g.FillPath(sh, thp);
             using (GraphicsPath thp = Glass.RoundedRect(thumb, thumb.Height * 0.5f))
-            using (SolidBrush wb = new SolidBrush(Color.White))
+            using (SolidBrush wb = new SolidBrush(Glass.IsDark ? Color.FromArgb(220, 68, 76, 102) : Color.White))
                 g.FillPath(wb, thp);
 
             for (int i = 0; i < _labels.Length; i++)
@@ -1962,7 +2259,7 @@ namespace MiniBossKey
 
     class MsgHostForm : Form
     {
-        public event Action HotkeyPressed;
+        public event Action<int> HotkeyPressed;
 
         public MsgHostForm()
         {
@@ -1983,8 +2280,8 @@ namespace MiniBossKey
         {
             if (m.Msg == Native.WM_HOTKEY)
             {
-                Action h = HotkeyPressed;
-                if (h != null) h();
+                Action<int> h = HotkeyPressed;
+                if (h != null) h(m.WParam.ToInt32());
                 return;
             }
             base.WndProc(ref m);
@@ -1994,6 +2291,7 @@ namespace MiniBossKey
     class BossAppContext : ApplicationContext
     {
         private const int HotkeyId = 0x2027;
+        private const int TempHideHotkeyId = 0x2028;
         private readonly MsgHostForm _host;
         private readonly EventWaitHandle _showEvent;
         private readonly Thread _showWaitThread;
@@ -2007,9 +2305,11 @@ namespace MiniBossKey
         private readonly ToolStripMenuItem _miExit;
         private readonly System.Windows.Forms.Timer _idleTimer;
         private readonly System.Windows.Forms.Timer _sweepTimer;
+        private readonly System.Windows.Forms.Timer _quickTriggerTimer;
 
         private AppConfig _config;
         private List<HiddenEntry> _hidden;
+        private bool _mutedByBoss;
         private bool _locked;
         private bool _paused;
         private bool _hotkeyOk;
@@ -2020,10 +2320,18 @@ namespace MiniBossKey
         private DateTime _unlockBlockedUntil = DateTime.MinValue;
         private bool _cleanedUp;
 
+        // Lightweight quick-trigger state (zero global hooks)
+        private bool _qtPrevDown;
+        private DateTime _qtLastTapAt = DateTime.MinValue;
+        private DateTime _qtCooldownUntil = DateTime.MinValue;
+
         public BossAppContext(bool openSettingsOnStart, EventWaitHandle showEvent)
         {
             _config = Storage.LoadConfig();
-            _hidden = Storage.LoadHiddenState();
+            Glass.ApplyTheme(_config.ThemeMode);
+            HiddenState savedState = Storage.LoadHiddenStateFull();
+            _hidden = savedState.Entries;
+            _mutedByBoss = savedState.MutedByBoss;
             _showEvent = showEvent;
 
             // Keep autostart registry path synced if the exe was moved
@@ -2053,7 +2361,7 @@ namespace MiniBossKey
 
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.ShowImageMargin = false;
-            menu.BackColor = Color.FromArgb(248, 250, 254);
+            menu.BackColor = Glass.MenuBack;
             menu.ForeColor = Glass.Foreground;
             menu.Font = Glass.MakeFont(9.0f, FontStyle.Regular);
 
@@ -2082,9 +2390,10 @@ namespace MiniBossKey
             ApplyHotkey();
             UpdateTrayAppearance();
 
-            if (_hidden.Count > 0)
+            if (_hidden.Count > 0 || _mutedByBoss)
             {
                 int recovered = WindowManager.RestoreAll(_hidden);
+                RestoreAudioIfNeeded();
                 if (recovered > 0)
                     _tray.ShowBalloonTip(3000, "CClbj", string.Format("检测到上次异常退出，已自动恢复 {0} 个窗口。", recovered), ToolTipIcon.Info);
             }
@@ -2096,7 +2405,12 @@ namespace MiniBossKey
             _sweepTimer = new System.Windows.Forms.Timer { Interval = 500 };
             _sweepTimer.Tick += OnSweepTick;
 
+            _quickTriggerTimer = new System.Windows.Forms.Timer { Interval = 35 };
+            _quickTriggerTimer.Tick += OnQuickTriggerTick;
+            SyncQuickTriggerTimer();
+
             SystemEvents.SessionEnding += OnSessionEnding;
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
             if (_config.Rules.Count == 0 || openSettingsOnStart) BeginOpenSettings();
         }
@@ -2107,22 +2421,117 @@ namespace MiniBossKey
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e) { CleanupAndRestore(); }
 
+        private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (_config.ThemeMode == "system" && _host.IsHandleCreated && !_host.IsDisposed)
+            {
+                try { _host.BeginInvoke((Action)delegate { ApplyThemeAndRefresh("system"); }); }
+                catch { }
+            }
+        }
+
+        public void ApplyThemeAndRefresh(string mode)
+        {
+            Glass.ApplyTheme(mode);
+            if (_tray != null && _tray.ContextMenuStrip != null)
+            {
+                _tray.ContextMenuStrip.BackColor = Glass.MenuBack;
+                _tray.ContextMenuStrip.ForeColor = Glass.Foreground;
+            }
+            if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.RefreshTheme();
+            if (_aboutDialog != null && !_aboutDialog.IsDisposed) _aboutDialog.RefreshTheme();
+        }
+
         public void SaveAndApply(AppConfig updated)
         {
             _config = updated;
             _config.Normalize();
             Storage.SaveConfig(_config);
             AutoStart.Apply(_config.StartWithWindows);
+            ApplyThemeAndRefresh(_config.ThemeMode);
             ApplyHotkey();
+            SyncQuickTriggerTimer();
             UpdateTrayAppearance();
         }
 
         private void ApplyHotkey()
         {
             Native.UnregisterHotKey(_host.Handle, HotkeyId);
+            Native.UnregisterHotKey(_host.Handle, TempHideHotkeyId);
             uint mods = _config.HotkeyModifiers | Native.MOD_NOREPEAT;
             _hotkeyOk = Native.RegisterHotKey(_host.Handle, HotkeyId, mods, _config.HotkeyKey);
             _hotkeyStatus = _hotkeyOk ? ("● " + _config.FormatHotkey()) : ("● 冲突 " + _config.FormatHotkey());
+            if (_config.TempHideEnabled)
+            {
+                Native.RegisterHotKey(_host.Handle, TempHideHotkeyId,
+                    Native.MOD_ALT | Native.MOD_SHIFT | Native.MOD_NOREPEAT, (uint)Keys.H);
+            }
+        }
+
+        private void SyncQuickTriggerTimer()
+        {
+            _qtPrevDown = false;
+            _qtLastTapAt = DateTime.MinValue;
+            bool need = !string.IsNullOrEmpty(_config.QuickTrigger) && _config.QuickTrigger != "none";
+            if (need) _quickTriggerTimer.Start();
+            else _quickTriggerTimer.Stop();
+        }
+
+        private void OnQuickTriggerTick(object sender, EventArgs e)
+        {
+            string mode = _config.QuickTrigger;
+            if (string.IsNullOrEmpty(mode) || mode == "none") return;
+            if (DateTime.Now < _qtCooldownUntil) return;
+
+            int vk = 0;
+            bool isDoubleTap = false;
+            if (mode == "mouse_x1") vk = Native.VK_XBUTTON1;
+            else if (mode == "mouse_x2") vk = Native.VK_XBUTTON2;
+            else if (mode == "mouse_middle") vk = Native.VK_MBUTTON;
+            else if (mode == "double_ctrl") { vk = Native.VK_CONTROL; isDoubleTap = true; }
+            else if (mode == "double_alt") { vk = Native.VK_MENU; isDoubleTap = true; }
+            if (vk == 0) return;
+
+            bool down = (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+            if (!isDoubleTap)
+            {
+                if (down && !_qtPrevDown)
+                {
+                    _qtPrevDown = true;
+                    _qtCooldownUntil = DateTime.Now.AddMilliseconds(400);
+                    ToggleLock();
+                    return;
+                }
+                _qtPrevDown = down;
+            }
+            else
+            {
+                if (down && !_qtPrevDown)
+                {
+                    DateTime now = DateTime.Now;
+                    double elapsed = (now - _qtLastTapAt).TotalMilliseconds;
+                    if (elapsed >= 60 && elapsed <= 380)
+                    {
+                        _qtLastTapAt = DateTime.MinValue;
+                        _qtCooldownUntil = now.AddMilliseconds(500);
+                        _qtPrevDown = true;
+                        ToggleLock();
+                        return;
+                    }
+                    _qtLastTapAt = now;
+                }
+                _qtPrevDown = down;
+            }
+        }
+
+        private void RestoreAudioIfNeeded()
+        {
+            if (_mutedByBoss)
+            {
+                AudioControl.SetMasterMute(false);
+                _mutedByBoss = false;
+                Storage.SaveHiddenState(_hidden, false);
+            }
         }
 
         private void UpdateTrayAppearance()
@@ -2155,7 +2564,24 @@ namespace MiniBossKey
             WindowManager.HideMatchingWindows(_config.Rules, _hidden, out blocked);
         }
 
-        private void OnHotkeyPressed() { ToggleLock(); }
+        private void OnHotkeyPressed(int id)
+        {
+            if (id == TempHideHotkeyId) TempHideCurrentWindow();
+            else ToggleLock();
+        }
+
+        private void TempHideCurrentWindow()
+        {
+            if (_locked) return;
+            IntPtr fg = Native.GetForegroundWindow();
+            string name;
+            if (WindowManager.HideSingleWindow(fg, _hidden, _mutedByBoss, out name))
+            {
+                UpdateTrayAppearance();
+                if (_tray.Visible)
+                    _tray.ShowBalloonTip(1800, "CClbj", "已临时隐藏：" + name + "（按恢复或主热键找回）", ToolTipIcon.Info);
+            }
+        }
 
         public void ToggleLock()
         {
@@ -2171,15 +2597,32 @@ namespace MiniBossKey
                     _tray.ShowBalloonTip(2500, "CClbj", "还没有添加要隐藏的应用，请先打开设置添加。", ToolTipIcon.Warning);
                 return;
             }
-            if (!_hotkeyOk)
+            bool hasQuickTrigger = !string.IsNullOrEmpty(_config.QuickTrigger) && _config.QuickTrigger != "none";
+            if (!_hotkeyOk && !hasQuickTrigger)
             {
                 if (showHintIfEmpty && _tray.Visible)
                     _tray.ShowBalloonTip(3000, "CClbj", "当前热键被占用，锁定后将无法解锁，请先在设置中更换热键。", ToolTipIcon.Warning);
                 return;
             }
             if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.Hide();
+            if (_aboutDialog != null && !_aboutDialog.IsDisposed) _aboutDialog.Hide();
+
+            if (_config.MuteOnLock)
+            {
+                bool alreadyMuted;
+                if (AudioControl.GetMasterMute(out alreadyMuted) && !alreadyMuted)
+                {
+                    if (AudioControl.SetMasterMute(true))
+                        _mutedByBoss = true;
+                }
+            }
+
             List<string> blocked;
             WindowManager.HideMatchingWindows(_config.Rules, _hidden, out blocked);
+            if (_mutedByBoss) Storage.SaveHiddenState(_hidden, true);
+            if (!string.IsNullOrEmpty(_config.DecoyProcess))
+                WindowManager.ActivateDecoyProcess(_config.DecoyProcess);
+
             _locked = true;
             _sweepTimer.Start();
             UpdateTrayAppearance();
@@ -2221,6 +2664,7 @@ namespace MiniBossKey
             _sweepTimer.Stop();
             _locked = false;
             WindowManager.RestoreAll(_hidden);
+            RestoreAudioIfNeeded();
             UpdateTrayAppearance();
         }
 
@@ -2231,6 +2675,7 @@ namespace MiniBossKey
             _sweepTimer.Stop();
             _locked = false;
             int count = WindowManager.RestoreAll(_hidden);
+            RestoreAudioIfNeeded();
             UpdateTrayAppearance();
             return count;
         }
@@ -2239,6 +2684,7 @@ namespace MiniBossKey
         {
             if (_locked) { TryUnlock(); return; }
             int count = WindowManager.RestoreAll(_hidden);
+            RestoreAudioIfNeeded();
             UpdateTrayAppearance();
             _tray.ShowBalloonTip(2000, "CClbj", string.Format("已恢复 {0} 个窗口。", count), ToolTipIcon.Info);
         }
@@ -2311,12 +2757,16 @@ namespace MiniBossKey
             try { _showEvent.Set(); } catch { }
             try { _idleTimer.Stop(); _idleTimer.Dispose(); } catch { }
             try { _sweepTimer.Stop(); _sweepTimer.Dispose(); } catch { }
+            try { _quickTriggerTimer.Stop(); _quickTriggerTimer.Dispose(); } catch { }
             try { Native.UnregisterHotKey(_host.Handle, HotkeyId); } catch { }
+            try { Native.UnregisterHotKey(_host.Handle, TempHideHotkeyId); } catch { }
             try { WindowManager.RestoreAll(_hidden); } catch { }
+            try { RestoreAudioIfNeeded(); } catch { }
             try { if (_tray.ContextMenuStrip != null) _tray.ContextMenuStrip.Dispose(); } catch { }
             try { _tray.Visible = false; _tray.Dispose(); } catch { }
             try { _host.Dispose(); } catch { }
             try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
+            try { SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged; } catch { }
         }
     }
 
@@ -2330,8 +2780,38 @@ namespace MiniBossKey
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             Font = Glass.MakeFont(8.8f, FontStyle.Regular);
             ForeColor = Glass.Foreground;
-            BackColor = Color.FromArgb(236, 244, 255);
+            BackColor = Glass.Surface;
             if (Glass.AppIcon != null) Icon = Glass.AppIcon;
+        }
+
+        public virtual void RefreshTheme()
+        {
+            ForeColor = Glass.Foreground;
+            BackColor = Glass.Surface;
+            if (IsHandleCreated) Native.ApplyRoundCorners(this, 20);
+            RefreshChildTheme(this);
+            Invalidate(true);
+        }
+
+        private static void RefreshChildTheme(Control parent)
+        {
+            for (int i = 0; i < parent.Controls.Count; i++)
+            {
+                Control c = parent.Controls[i];
+                GlassInput gi = c as GlassInput;
+                if (gi != null)
+                {
+                    gi.SyncTheme();
+                }
+                else if (c is Label)
+                {
+                    string tag = c.Tag as string;
+                    if (tag == "muted") c.ForeColor = Glass.Muted;
+                    else if (tag == "fg") c.ForeColor = Glass.Foreground;
+                }
+                c.Invalidate();
+                if (c.Controls.Count > 0) RefreshChildTheme(c);
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -2604,6 +3084,13 @@ namespace MiniBossKey
         public override string ToString() { return Label; }
     }
 
+    class ChoiceOption
+    {
+        public string Label { get; set; }
+        public string Value { get; set; }
+        public override string ToString() { return Label; }
+    }
+
     class SettingsForm : GlassForm
     {
         private readonly BossAppContext _ctx;
@@ -2612,8 +3099,13 @@ namespace MiniBossKey
         private readonly GlassPillSelect _cbKey;
         private readonly IosSwitch _swAutoLock;
         private readonly GlassStepper _stepperMin;
+        private readonly GlassPillSelect _cbQuickTrigger;
+        private readonly IosSwitch _swMute;
+        private readonly GlassPillSelect _cbDecoy;
+        private readonly IosSwitch _swTempHide;
         private readonly IosSwitch _swPwd;
         private readonly IosSwitch _swStartWin;
+        private readonly GlassButton _btnTheme;
         private readonly Label _lblPwdBadge;
         private readonly Label _lblSaveStatus;
         private RectangleF _cardRect;
@@ -2623,6 +3115,7 @@ namespace MiniBossKey
         private string _draftSalt;
         private string _draftHash;
         private int _draftIterations;
+        private string _draftTheme;
 
         public SettingsForm(BossAppContext ctx)
         {
@@ -2636,23 +3129,40 @@ namespace MiniBossKey
             _draftSalt = cfg.PasswordSalt;
             _draftHash = cfg.PasswordHash;
             _draftIterations = cfg.PasswordIterations;
+            _draftTheme = cfg.ThemeMode;
 
             Text = "CClbj";
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(416, 392);
+            ClientSize = new Size(416, 456);
 
             // Header bar (draggable)
             Label lblTitle = new Label
             {
                 Text = "CClbj",
+                Tag = "fg",
                 Font = Glass.MakeFont(11.5f, FontStyle.Bold),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Foreground,
-                Bounds = new Rectangle(18, 12, 70, 24)
+                Bounds = new Rectangle(18, 12, 66, 24)
             };
             lblTitle.MouseDown += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Native.DragWindow(Handle); };
 
             _statusPillRect = new RectangleF(84f, 13f, 114f, 21f);
+
+            _btnTheme = new GlassButton
+            {
+                Text = FormatThemeLabel(_draftTheme),
+                Bounds = new Rectangle(286, 12, 62, 22),
+                Font = Glass.MakeFont(7.6f, FontStyle.Regular)
+            };
+            _btnTheme.Click += delegate
+            {
+                if (_draftTheme == "system") _draftTheme = "dark";
+                else if (_draftTheme == "dark") _draftTheme = "light";
+                else _draftTheme = "system";
+                _btnTheme.Text = FormatThemeLabel(_draftTheme);
+                _ctx.ApplyThemeAndRefresh(_draftTheme);
+            };
 
             GlassButton btnMin = new GlassButton { Variant = GlassButtonVariant.CircleMin, Bounds = new Rectangle(358, 16, 16, 16) };
             btnMin.Click += delegate { WindowState = FormWindowState.Minimized; };
@@ -2660,7 +3170,7 @@ namespace MiniBossKey
             btnClose.Click += delegate { Close(); };
 
             // Rounded frosted rules list with sleek thin scrollbar
-            _list = new GlassRulesList { Bounds = new Rectangle(16, 46, 384, 140) };
+            _list = new GlassRulesList { Bounds = new Rectangle(16, 46, 384, 132) };
             _list.DeleteRequested += delegate(object s, int idx)
             {
                 if (idx >= 0 && idx < _draftRules.Count)
@@ -2671,21 +3181,21 @@ namespace MiniBossKey
             };
 
             // Action pills below the list
-            GlassButton btnRun = new GlassButton { Text = "+ 运行窗口", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(16, 194, 92, 28) };
+            GlassButton btnRun = new GlassButton { Text = "+ 运行窗口", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(16, 186, 92, 28) };
             btnRun.Click += delegate { AddFromRunning(); };
-            GlassButton btnExe = new GlassButton { Text = "+ EXE", Bounds = new Rectangle(114, 194, 62, 28) };
+            GlassButton btnExe = new GlassButton { Text = "+ EXE", Bounds = new Rectangle(114, 186, 62, 28) };
             btnExe.Click += delegate { AddFromExe(); };
-            GlassButton btnTitle = new GlassButton { Text = "+ 标题", Bounds = new Rectangle(182, 194, 62, 28) };
+            GlassButton btnTitle = new GlassButton { Text = "+ 标题", Bounds = new Rectangle(182, 186, 62, 28) };
             btnTitle.Click += delegate { AddFromTitle(); };
-            GlassButton btnDel = new GlassButton { Text = "删除", Variant = GlassButtonVariant.DestructiveTint, Bounds = new Rectangle(340, 194, 60, 28) };
+            GlassButton btnDel = new GlassButton { Text = "删除", Variant = GlassButtonVariant.DestructiveTint, Bounds = new Rectangle(340, 186, 60, 28) };
             btnDel.Click += delegate { DeleteSelectedRule(); };
 
-            // Frosted inset grouped settings card (drawn in OnPaint)
-            _cardRect = new RectangleF(16f, 232f, 384f, 108f);
+            // Frosted inset grouped settings card (5 rows x 36px = 180px)
+            _cardRect = new RectangleF(16f, 224f, 384f, 180f);
 
-            // Row 1: Hotkey (lock & unlock toggle) + Auto-lock stepper
-            Label lblHk = new Label { Text = "热键", Bounds = new Rectangle(28, 245, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
-            _cbMod = new GlassPillSelect { Bounds = new Rectangle(62, 240, 86, 26) };
+            // Row 1 (y=224..260): Hotkey + Auto-lock stepper
+            Label lblHk = new Label { Text = "热键", Tag = "muted", Bounds = new Rectangle(28, 237, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
+            _cbMod = new GlassPillSelect { Bounds = new Rectangle(62, 232, 86, 26) };
             _cbMod.Items.Add(new ModOption { Label = "Ctrl", Value = Native.MOD_CONTROL });
             _cbMod.Items.Add(new ModOption { Label = "Alt", Value = Native.MOD_ALT });
             _cbMod.Items.Add(new ModOption { Label = "Shift", Value = Native.MOD_SHIFT });
@@ -2694,21 +3204,43 @@ namespace MiniBossKey
             _cbMod.Items.Add(new ModOption { Label = "Alt+Shift", Value = Native.MOD_ALT | Native.MOD_SHIFT });
             _cbMod.RebuildMenu();
 
-            Label lblPlus = new Label { Text = "+", Bounds = new Rectangle(149, 244, 12, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted, TextAlign = ContentAlignment.MiddleCenter };
+            Label lblPlus = new Label { Text = "+", Tag = "muted", Bounds = new Rectangle(149, 236, 12, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted, TextAlign = ContentAlignment.MiddleCenter };
 
-            _cbKey = new GlassPillSelect { Bounds = new Rectangle(162, 240, 56, 26) };
+            _cbKey = new GlassPillSelect { Bounds = new Rectangle(162, 232, 56, 26) };
             PopulateKeys(_cbKey);
 
-            Label lblIdle = new Label { Text = "空闲", Bounds = new Rectangle(232, 245, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
-            _swAutoLock = new IosSwitch { Location = new Point(264, 242), Checked = cfg.AutoLockEnabled };
-            _stepperMin = new GlassStepper { Location = new Point(308, 241), Value = cfg.AutoLockMinutes };
+            Label lblIdle = new Label { Text = "空闲", Tag = "muted", Bounds = new Rectangle(232, 237, 34, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
+            _swAutoLock = new IosSwitch { Location = new Point(264, 234), Checked = cfg.AutoLockEnabled };
+            _stepperMin = new GlassStepper { Location = new Point(308, 233), Value = cfg.AutoLockMinutes };
 
-            // Row 2: Password toggle + pills
-            Label lblPwd = new Label { Text = "密码解锁", Bounds = new Rectangle(28, 281, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
-            _swPwd = new IosSwitch { Location = new Point(88, 278), Checked = cfg.RequirePassword };
-            GlassButton btnSetPwd = new GlassButton { Text = "改密码", Bounds = new Rectangle(138, 276, 62, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
+            // Row 2 (y=260..296): Quick Trigger + Mute on Lock
+            Label lblQt = new Label { Text = "快触发", Tag = "muted", Bounds = new Rectangle(28, 273, 44, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
+            _cbQuickTrigger = new GlassPillSelect { Bounds = new Rectangle(74, 268, 122, 26) };
+            _cbQuickTrigger.Items.Add(new ChoiceOption { Label = "关闭", Value = "none" });
+            _cbQuickTrigger.Items.Add(new ChoiceOption { Label = "鼠标侧键 1", Value = "mouse_x1" });
+            _cbQuickTrigger.Items.Add(new ChoiceOption { Label = "鼠标侧键 2", Value = "mouse_x2" });
+            _cbQuickTrigger.Items.Add(new ChoiceOption { Label = "鼠标中键", Value = "mouse_middle" });
+            _cbQuickTrigger.Items.Add(new ChoiceOption { Label = "双击 Ctrl", Value = "double_ctrl" });
+            _cbQuickTrigger.Items.Add(new ChoiceOption { Label = "双击 Alt", Value = "double_alt" });
+            _cbQuickTrigger.RebuildMenu();
+
+            Label lblMute = new Label { Text = "锁定静音", Tag = "fg", Bounds = new Rectangle(278, 273, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
+            _swMute = new IosSwitch { Location = new Point(346, 270), Checked = cfg.MuteOnLock };
+
+            // Row 3 (y=296..332): Decoy Work Window + Temp Hide Current Window
+            Label lblDecoy = new Label { Text = "伪装窗", Tag = "muted", Bounds = new Rectangle(28, 309, 44, 20), BackColor = Color.Transparent, ForeColor = Glass.Muted };
+            _cbDecoy = new GlassPillSelect { Bounds = new Rectangle(74, 304, 122, 26) };
+            PopulateDecoyChoices(_cbDecoy, cfg.DecoyProcess);
+
+            Label lblTempHide = new Label { Text = "临藏 Alt+Shift+H", Tag = "fg", Bounds = new Rectangle(232, 309, 108, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground, Font = Glass.MakeFont(8.0f, FontStyle.Regular) };
+            _swTempHide = new IosSwitch { Location = new Point(346, 306), Checked = cfg.TempHideEnabled };
+
+            // Row 4 (y=332..368): Password toggle + pills
+            Label lblPwd = new Label { Text = "密码解锁", Tag = "fg", Bounds = new Rectangle(28, 345, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
+            _swPwd = new IosSwitch { Location = new Point(88, 342), Checked = cfg.RequirePassword };
+            GlassButton btnSetPwd = new GlassButton { Text = "改密码", Bounds = new Rectangle(138, 340, 62, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
             btnSetPwd.Click += delegate { OpenSetPassword(); };
-            GlassButton btnClrPwd = new GlassButton { Text = "清除", Bounds = new Rectangle(206, 276, 50, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
+            GlassButton btnClrPwd = new GlassButton { Text = "清除", Bounds = new Rectangle(206, 340, 50, 25), Font = Glass.MakeFont(8.1f, FontStyle.Regular) };
             btnClrPwd.Click += delegate
             {
                 _draftSalt = string.Empty;
@@ -2718,19 +3250,20 @@ namespace MiniBossKey
             };
             _lblPwdBadge = new Label
             {
-                Bounds = new Rectangle(266, 281, 120, 18),
+                Bounds = new Rectangle(266, 345, 120, 18),
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleRight,
                 Font = Glass.MakeFont(8.0f, FontStyle.Regular)
             };
 
-            // Row 3: Auto-start + hint
-            Label lblAuto = new Label { Text = "开机自启", Bounds = new Rectangle(28, 314, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
-            _swStartWin = new IosSwitch { Location = new Point(88, 311), Checked = cfg.StartWithWindows || AutoStart.IsEnabled() };
+            // Row 5 (y=368..404): Auto-start + hint
+            Label lblAuto = new Label { Text = "开机自启", Tag = "fg", Bounds = new Rectangle(28, 380, 58, 20), BackColor = Color.Transparent, ForeColor = Glass.Foreground };
+            _swStartWin = new IosSwitch { Location = new Point(88, 377), Checked = cfg.StartWithWindows || AutoStart.IsEnabled() };
             Label lblHint = new Label
             {
                 Text = "同热键锁/解 · 空闲单位为分钟",
-                Bounds = new Rectangle(200, 314, 186, 18),
+                Tag = "muted",
+                Bounds = new Rectangle(200, 380, 186, 18),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Muted,
                 TextAlign = ContentAlignment.MiddleRight,
@@ -2741,43 +3274,92 @@ namespace MiniBossKey
             GlassButton btnAbout = new GlassButton
             {
                 Text = "v" + AppInfo.Version,
-                Bounds = new Rectangle(16, 353, 56, 24),
+                Bounds = new Rectangle(16, 417, 56, 24),
                 Font = Glass.MakeFont(7.6f, FontStyle.Regular)
             };
             btnAbout.Click += delegate { _ctx.OpenAbout(); };
 
             _lblSaveStatus = new Label
             {
-                Bounds = new Rectangle(78, 355, 92, 20),
+                Bounds = new Rectangle(78, 419, 92, 20),
                 BackColor = Color.Transparent,
-                ForeColor = Glass.OnGreen,
+                ForeColor = Glass.OnGreenText,
                 Font = Glass.MakeFont(8.0f, FontStyle.Regular)
             };
 
-            GlassButton btnRestore = new GlassButton { Text = "恢复", Bounds = new Rectangle(174, 350, 68, 30) };
+            GlassButton btnRestore = new GlassButton { Text = "恢复", Bounds = new Rectangle(174, 414, 68, 30) };
             btnRestore.Click += delegate
             {
                 int n = _ctx.RestoreFromSettings();
-                _lblSaveStatus.ForeColor = Glass.OnGreen;
+                _lblSaveStatus.ForeColor = Glass.OnGreenText;
                 _lblSaveStatus.Text = string.Format("已恢复 {0} 个", n);
             };
-            GlassButton btnLock = new GlassButton { Text = "锁定", Bounds = new Rectangle(248, 350, 68, 30) };
+            GlassButton btnLock = new GlassButton { Text = "锁定", Bounds = new Rectangle(248, 414, 68, 30) };
             btnLock.Click += delegate { if (SaveChanges()) _ctx.LockNow(true); };
-            GlassButton btnSave = new GlassButton { Text = "保存", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(322, 350, 78, 30) };
+            GlassButton btnSave = new GlassButton { Text = "保存", Variant = GlassButtonVariant.Filled, Bounds = new Rectangle(322, 414, 78, 30) };
             btnSave.Click += delegate { SaveChanges(); };
 
             Controls.AddRange(new Control[]
             {
-                lblTitle, btnMin, btnClose,
+                lblTitle, _btnTheme, btnMin, btnClose,
                 _list, btnRun, btnExe, btnTitle, btnDel,
                 lblHk, _cbMod, lblPlus, _cbKey, lblIdle, _swAutoLock, _stepperMin,
+                lblQt, _cbQuickTrigger, lblMute, _swMute,
+                lblDecoy, _cbDecoy, lblTempHide, _swTempHide,
                 lblPwd, _swPwd, btnSetPwd, btnClrPwd, _lblPwdBadge,
                 lblAuto, _swStartWin, lblHint,
                 btnAbout, _lblSaveStatus, btnRestore, btnLock, btnSave
             });
 
             SelectCombo(_cbMod, _cbKey, cfg.HotkeyModifiers, (Keys)cfg.HotkeyKey);
+            SelectChoice(_cbQuickTrigger, cfg.QuickTrigger);
+            SelectChoice(_cbDecoy, cfg.DecoyProcess);
             _list.SetRules(_draftRules);
+            UpdatePwdLabel();
+        }
+
+        private static string FormatThemeLabel(string mode)
+        {
+            if (mode == "dark") return "☾ 深色";
+            if (mode == "light") return "☀ 浅色";
+            return "◐ 自动";
+        }
+
+        private static void PopulateDecoyChoices(GlassPillSelect cb, string currentValue)
+        {
+            cb.Items.Clear();
+            cb.Items.Add(new ChoiceOption { Label = "关闭", Value = string.Empty });
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(currentValue) && seen.Add(currentValue))
+                cb.Items.Add(new ChoiceOption { Label = currentValue, Value = currentValue });
+
+            List<WindowInfo> wins = WindowManager.EnumerateVisibleWindows();
+            for (int i = 0; i < wins.Count; i++)
+            {
+                string pn = wins[i].ProcessName;
+                if (!string.IsNullOrEmpty(pn) && seen.Add(pn))
+                    cb.Items.Add(new ChoiceOption { Label = pn, Value = pn });
+            }
+            cb.RebuildMenu();
+        }
+
+        private static void SelectChoice(GlassPillSelect cb, string value)
+        {
+            cb.SelectedIndex = 0;
+            for (int i = 0; i < cb.Items.Count; i++)
+            {
+                ChoiceOption o = cb.Items[i] as ChoiceOption;
+                if (o != null && string.Equals(o.Value, value ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+                {
+                    cb.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+
+        public override void RefreshTheme()
+        {
+            base.RefreshTheme();
             UpdatePwdLabel();
         }
 
@@ -2800,17 +3382,20 @@ namespace MiniBossKey
 
             // Hotkey status capsule pill in header
             Color pillBg = _ctx.HotkeyOk ? Color.FromArgb(30, 52, 199, 89) : Color.FromArgb(34, 255, 56, 60);
-            Color pillFg = _ctx.HotkeyOk ? Color.FromArgb(24, 150, 58) : Glass.Destructive;
+            Color pillFg = _ctx.HotkeyOk ? Glass.OnGreenText : Glass.Destructive;
             Glass.PaintPill(g, _statusPillRect, pillBg, pillFg, _ctx.HotkeyStatus, Glass.MakeFont(7.8f, FontStyle.Bold), false);
 
             // Inset grouped frosted settings card
             Glass.PaintGlassCard(g, _cardRect, 16f, true);
 
-            // Crisp iOS hairline dividers inside the card
+            // Crisp iOS hairline dividers inside the 5-row card
             using (Pen sep = new Pen(Glass.Separator, 0.85f))
             {
-                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 37f, _cardRect.Right - 14f, _cardRect.Y + 37f);
-                g.DrawLine(sep, _cardRect.X + 14f, _cardRect.Y + 73f, _cardRect.Right - 14f, _cardRect.Y + 73f);
+                for (int r = 1; r <= 4; r++)
+                {
+                    float y = _cardRect.Y + r * 36f;
+                    g.DrawLine(sep, _cardRect.X + 14f, y, _cardRect.Right - 14f, y);
+                }
             }
         }
 
@@ -2910,7 +3495,7 @@ namespace MiniBossKey
         {
             bool has = !string.IsNullOrEmpty(_draftSalt) && !string.IsNullOrEmpty(_draftHash);
             _lblPwdBadge.Text = has ? "✓ 已设密码" : "未设密码";
-            _lblPwdBadge.ForeColor = has ? Color.FromArgb(24, 150, 58) : Glass.Muted;
+            _lblPwdBadge.ForeColor = has ? Glass.OnGreenText : Glass.Muted;
         }
 
         private bool SaveChanges()
@@ -2931,10 +3516,17 @@ namespace MiniBossKey
             }
             ModOption mod = _cbMod.SelectedItem as ModOption;
             KeyOption key = _cbKey.SelectedItem as KeyOption;
+            ChoiceOption qt = _cbQuickTrigger.SelectedItem as ChoiceOption;
+            ChoiceOption decoy = _cbDecoy.SelectedItem as ChoiceOption;
             updated.HotkeyModifiers = mod != null ? mod.Value : Native.MOD_ALT;
             updated.HotkeyKey = key != null ? (uint)key.Key : (uint)Keys.B;
             updated.AutoLockEnabled = _swAutoLock.Checked;
             updated.AutoLockMinutes = _stepperMin.Value;
+            updated.QuickTrigger = qt != null ? qt.Value : "none";
+            updated.MuteOnLock = _swMute.Checked;
+            updated.DecoyProcess = decoy != null ? decoy.Value : string.Empty;
+            updated.TempHideEnabled = _swTempHide.Checked;
+            updated.ThemeMode = _draftTheme;
             updated.RequirePassword = _swPwd.Checked;
             updated.PasswordSalt = _draftSalt;
             updated.PasswordHash = _draftHash;
@@ -2943,7 +3535,7 @@ namespace MiniBossKey
 
             _ctx.SaveAndApply(updated);
             Invalidate();
-            _lblSaveStatus.ForeColor = _ctx.HotkeyOk ? Color.FromArgb(24, 150, 58) : Glass.Destructive;
+            _lblSaveStatus.ForeColor = _ctx.HotkeyOk ? Glass.OnGreenText : Glass.Destructive;
             _lblSaveStatus.Text = _ctx.HotkeyOk ? "已保存并生效" : "热键被占用";
             return true;
         }
@@ -2972,6 +3564,7 @@ namespace MiniBossKey
             Label lblHeader = new Label
             {
                 Text = "关于 CClbj",
+                Tag = "fg",
                 Bounds = new Rectangle(18, 12, 180, 22),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Foreground,
@@ -2988,6 +3581,7 @@ namespace MiniBossKey
             Label lblName = new Label
             {
                 Text = AppInfo.Name,
+                Tag = "fg",
                 Bounds = new Rectangle(76, 52, 220, 24),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Foreground,
@@ -2996,6 +3590,7 @@ namespace MiniBossKey
             Label lblVer = new Label
             {
                 Text = "当前版本 v" + AppInfo.Version + " · MIT 开源",
+                Tag = "muted",
                 Bounds = new Rectangle(77, 77, 230, 18),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Muted,
@@ -3005,6 +3600,7 @@ namespace MiniBossKey
             _lblStatus = new Label
             {
                 Text = "默认零联网 · 点击「检查更新」获取最新版本",
+                Tag = "fg",
                 Bounds = new Rectangle(28, 122, 284, 22),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Foreground,
@@ -3014,6 +3610,7 @@ namespace MiniBossKey
             _lblNotes = new Label
             {
                 Text = "更新后会保留本地 config.json 配置，并自动恢复已隐藏的窗口后重启。",
+                Tag = "muted",
                 Bounds = new Rectangle(28, 148, 284, 48),
                 BackColor = Color.Transparent,
                 ForeColor = Glass.Muted,

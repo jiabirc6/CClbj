@@ -24,9 +24,9 @@ cat > "$CONTENTS/Info.plist" << 'EOF'
     <key>CFBundleIdentifier</key>
     <string>com.jiabirc6.CClbj</string>
     <key>CFBundleVersion</key>
-    <string>1.2.2</string>
+    <string>1.3.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.2</string>
+    <string>1.3.0</string>
     <key>CFBundleExecutable</key>
     <string>CClbj</string>
     <key>CFBundleIconFile</key>
