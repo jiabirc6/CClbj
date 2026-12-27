@@ -288,6 +288,7 @@ namespace MiniBossKey
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+        [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
@@ -791,6 +792,11 @@ namespace MiniBossKey
             "IME", "MSCTFIME UI", "tooltips_class32", "NarratorHelperWindow"
         };
 
+        private static readonly HashSet<string> IgnoredProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "TextInputHost", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost", "LockApp"
+        };
+
         private static readonly uint SelfPid = (uint)Process.GetCurrentProcess().Id;
 
         private static string GetProcessNameSafe(uint pid)
@@ -844,7 +850,7 @@ namespace MiniBossKey
                     pname = GetProcessNameSafe(pid);
                     procCache[pid] = pname;
                 }
-                if (string.IsNullOrEmpty(pname)) return true;
+                if (string.IsNullOrEmpty(pname) || IgnoredProcesses.Contains(pname)) return true;
 
                 Native.RECT rc;
                 if (Native.GetWindowRect(hWnd, out rc))
@@ -921,7 +927,7 @@ namespace MiniBossKey
                     pname = GetProcessNameSafe(pid);
                     procCache[pid] = pname;
                 }
-                if (string.IsNullOrEmpty(pname)) return true;
+                if (string.IsNullOrEmpty(pname) || IgnoredProcesses.Contains(pname)) return true;
 
                 WindowInfo info = new WindowInfo();
                 info.Hwnd = hWnd;
@@ -1059,6 +1065,27 @@ namespace MiniBossKey
     {
         public static bool IsDark { get; private set; }
         public static string CurrentThemeMode { get; private set; }
+        private static float _dpiScale = 0f;
+
+        public static float DpiScale
+        {
+            get
+            {
+                if (_dpiScale <= 0f)
+                {
+                    try
+                    {
+                        using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                            _dpiScale = Math.Max(1.0f, g.DpiX / 96f);
+                    }
+                    catch { _dpiScale = 1.0f; }
+                }
+                return _dpiScale;
+            }
+        }
+
+        public static int S(int px) { return (int)Math.Round(px * DpiScale); }
+        public static float Sf(float px) { return px * DpiScale; }
 
         static Glass()
         {
@@ -1646,15 +1673,16 @@ namespace MiniBossKey
             }
 
             string text = SelectedItem != null ? SelectedItem.ToString() : string.Empty;
-            TextRenderer.DrawText(g, text, Font, new Rectangle(10, 0, Math.Max(0, Width - 26), Height),
+            TextRenderer.DrawText(g, text, Font, new Rectangle(Glass.S(10), 0, Math.Max(0, Width - Glass.S(26)), Height),
                 Glass.Foreground, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
             // Subtle chevron
-            float cx = Width - 13f, cy = Height * 0.5f;
-            using (Pen ch = new Pen(Glass.Muted, 1.4f))
+            float cx = Width - Glass.Sf(13f), cy = Height * 0.5f;
+            float cw = Glass.Sf(3f), ch1 = Glass.Sf(1.5f), ch2 = Glass.Sf(1.8f);
+            using (Pen ch = new Pen(Glass.Muted, Glass.Sf(1.4f)))
             {
-                g.DrawLine(ch, cx - 3f, cy - 1.5f, cx, cy + 1.8f);
-                g.DrawLine(ch, cx, cy + 1.8f, cx + 3f, cy - 1.5f);
+                g.DrawLine(ch, cx - cw, cy - ch1, cx, cy + ch2);
+                g.DrawLine(ch, cx, cy + ch2, cx + cw, cy - ch1);
             }
         }
     }
@@ -1694,7 +1722,8 @@ namespace MiniBossKey
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            int part = e.X < 25 ? 1 : (e.X > Width - 25 ? 2 : 0);
+            int pw = Glass.S(25);
+            int part = e.X < pw ? 1 : (e.X > Width - pw ? 2 : 0);
             if (part != _hoverPart) { _hoverPart = part; Invalidate(); }
             base.OnMouseMove(e);
         }
@@ -1705,14 +1734,18 @@ namespace MiniBossKey
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
-            if (e.X < 25) Value = _value - 1;
-            else if (e.X > Width - 25) Value = _value + 1;
+            int pw = Glass.S(25);
+            if (e.X < pw) Value = _value - 1;
+            else if (e.X > Width - pw) Value = _value + 1;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             Glass.SetHighQuality(g);
+            int pw = Glass.S(25);
+            int sepX = Glass.S(24);
+            int sepPad = Glass.S(6);
             RectangleF r = new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f);
             using (GraphicsPath path = Glass.RoundedRect(r, r.Height * 0.5f))
             {
@@ -1724,14 +1757,14 @@ namespace MiniBossKey
                 {
                     g.SetClip(path);
                     using (SolidBrush hb = new SolidBrush(hoverBg))
-                        g.FillRectangle(hb, 0, 0, 25, Height);
+                        g.FillRectangle(hb, 0, 0, pw, Height);
                     g.ResetClip();
                 }
                 else if (_hoverPart == 2)
                 {
                     g.SetClip(path);
                     using (SolidBrush hb = new SolidBrush(hoverBg))
-                        g.FillRectangle(hb, Width - 25, 0, 25, Height);
+                        g.FillRectangle(hb, Width - pw, 0, pw, Height);
                     g.ResetClip();
                 }
                 using (Pen rim = new Pen(Glass.IsDark ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(215, 255, 255, 255), 1.0f)) g.DrawPath(rim, path);
@@ -1740,16 +1773,16 @@ namespace MiniBossKey
 
             using (Pen sep = new Pen(Glass.Separator, 1.0f))
             {
-                g.DrawLine(sep, 24, 6, 24, Height - 6);
-                g.DrawLine(sep, Width - 24, 6, Width - 24, Height - 6);
+                g.DrawLine(sep, sepX, sepPad, sepX, Height - sepPad);
+                g.DrawLine(sep, Width - sepX, sepPad, Width - sepX, Height - sepPad);
             }
 
-            TextRenderer.DrawText(g, "−", Font, new Rectangle(1, -1, 23, Height), Glass.Foreground,
+            TextRenderer.DrawText(g, "−", Font, new Rectangle(1, -1, sepX - 1, Height), Glass.Foreground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             TextRenderer.DrawText(g, _value.ToString(), Glass.MakeFont(8.5f, FontStyle.Regular),
-                new Rectangle(24, 0, Width - 48, Height), Glass.Foreground,
+                new Rectangle(sepX, 0, Width - sepX * 2, Height), Glass.Foreground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-            TextRenderer.DrawText(g, "+", Font, new Rectangle(Width - 24, -1, 23, Height), Glass.Foreground,
+            TextRenderer.DrawText(g, "+", Font, new Rectangle(Width - sepX, -1, sepX - 1, Height), Glass.Foreground,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
@@ -1781,8 +1814,9 @@ namespace MiniBossKey
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            Inner.Location = new Point(12, Math.Max(4, (Height - Inner.PreferredHeight) / 2));
-            Inner.Width = Math.Max(20, Width - 24);
+            int padX = Glass.S(12);
+            Inner.Location = new Point(padX, Math.Max(Glass.S(4), (Height - Inner.PreferredHeight) / 2));
+            Inner.Width = Math.Max(Glass.S(20), Width - padX * 2);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1814,7 +1848,7 @@ namespace MiniBossKey
         private int _dragStartScroll;
         private readonly ToolTip _tip = new ToolTip();
         private int _tipIndex = -1;
-        private const int RowHeight = 32;
+        private int RowHeight { get { return Glass.S(32); } }
 
         public event EventHandler<int> DeleteRequested;
 
@@ -1844,7 +1878,7 @@ namespace MiniBossKey
         private int MaxScroll()
         {
             int content = _rules.Count * RowHeight;
-            return Math.Max(0, content - (Height - 8));
+            return Math.Max(0, content - (Height - Glass.S(8)));
         }
 
         private void ClampScroll()
@@ -1858,23 +1892,23 @@ namespace MiniBossKey
         {
             int max = MaxScroll();
             if (max <= 0) return RectangleF.Empty;
-            float trackTop = 8f, trackH = Height - 16f;
+            float trackTop = Glass.Sf(8f), trackH = Height - Glass.Sf(16f);
             float content = _rules.Count * RowHeight;
-            float thumbH = Math.Max(22f, trackH * ((Height - 8f) / content));
+            float thumbH = Math.Max(Glass.Sf(22f), trackH * ((Height - Glass.Sf(8f)) / content));
             float thumbY = trackTop + (trackH - thumbH) * ((float)_scrollOffset / max);
-            return new RectangleF(Width - 8f, thumbY, 4f, thumbH);
+            return new RectangleF(Width - Glass.Sf(8f), thumbY, Glass.Sf(4f), thumbH);
         }
 
         private RectangleF GetDeleteRect(int rowIdx)
         {
-            int y = 4 + rowIdx * RowHeight - _scrollOffset;
-            return new RectangleF(Width - 34f, y + 6f, 20f, 20f);
+            int y = Glass.S(4) + rowIdx * RowHeight - _scrollOffset;
+            return new RectangleF(Width - Glass.Sf(34f), y + Glass.Sf(6f), Glass.Sf(20f), Glass.Sf(20f));
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            _scrollOffset -= Math.Sign(e.Delta) * 28;
+            _scrollOffset -= Math.Sign(e.Delta) * Glass.S(28);
             ClampScroll();
             Invalidate();
         }
@@ -1886,7 +1920,7 @@ namespace MiniBossKey
             {
                 int max = MaxScroll();
                 RectangleF thumb = GetThumbRect();
-                float trackH = Math.Max(1f, (Height - 16f) - thumb.Height);
+                float trackH = Math.Max(1f, (Height - Glass.Sf(16f)) - thumb.Height);
                 float delta = (e.Y - _dragStartY) / trackH * max;
                 _scrollOffset = (int)(_dragStartScroll + delta);
                 ClampScroll();
@@ -1894,8 +1928,9 @@ namespace MiniBossKey
                 return;
             }
 
-            int idx = (e.Y - 4 + _scrollOffset) / RowHeight;
-            if (e.Y < 4 || e.Y > Height - 4 || idx < 0 || idx >= _rules.Count) idx = -1;
+            int pad = Glass.S(4);
+            int idx = (e.Y - pad + _scrollOffset) / RowHeight;
+            if (e.Y < pad || e.Y > Height - pad || idx < 0 || idx >= _rules.Count) idx = -1;
             bool del = (idx >= 0) && GetDeleteRect(idx).Contains(e.Location);
 
             if (idx != _hoverIndex || del != _hoverDelete)
@@ -1933,7 +1968,8 @@ namespace MiniBossKey
             base.OnMouseDown(e);
             Focus();
             RectangleF thumb = GetThumbRect();
-            if (!thumb.IsEmpty && new RectangleF(thumb.X - 5, thumb.Y, thumb.Width + 10, thumb.Height).Contains(e.Location))
+            float hitPad = Glass.Sf(5f);
+            if (!thumb.IsEmpty && new RectangleF(thumb.X - hitPad, thumb.Y, thumb.Width + hitPad * 2f, thumb.Height).Contains(e.Location))
             {
                 _draggingThumb = true;
                 _dragStartY = e.Y;
@@ -1941,8 +1977,9 @@ namespace MiniBossKey
                 return;
             }
 
-            int idx = (e.Y - 4 + _scrollOffset) / RowHeight;
-            if (e.Y >= 4 && e.Y <= Height - 4 && idx >= 0 && idx < _rules.Count)
+            int pad = Glass.S(4);
+            int idx = (e.Y - pad + _scrollOffset) / RowHeight;
+            if (e.Y >= pad && e.Y <= Height - pad && idx >= 0 && idx < _rules.Count)
             {
                 if (GetDeleteRect(idx).Contains(e.Location))
                 {
@@ -1965,7 +2002,7 @@ namespace MiniBossKey
             Graphics g = e.Graphics;
             Glass.SetHighQuality(g);
             RectangleF card = new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f);
-            Glass.PaintGlassCard(g, card, 15f, true);
+            Glass.PaintGlassCard(g, card, Glass.Sf(15f), true);
 
             if (_rules.Count == 0)
             {
@@ -1977,24 +2014,25 @@ namespace MiniBossKey
                 return;
             }
 
-            using (GraphicsPath clip = Glass.RoundedRect(new RectangleF(2f, 4f, Width - 4f, Height - 8f), 13f))
+            int pad = Glass.S(4);
+            using (GraphicsPath clip = Glass.RoundedRect(new RectangleF(Glass.Sf(2f), pad, Width - Glass.Sf(4f), Height - pad * 2), Glass.Sf(13f)))
             {
                 g.SetClip(clip);
                 for (int i = 0; i < _rules.Count; i++)
                 {
-                    int y = 4 + i * RowHeight - _scrollOffset;
+                    int y = pad + i * RowHeight - _scrollOffset;
                     if (y + RowHeight < 0 || y > Height) continue;
 
-                    RectangleF row = new RectangleF(5f, y + 1f, Width - 18f, RowHeight - 2f);
+                    RectangleF row = new RectangleF(Glass.Sf(5f), y + 1f, Width - Glass.Sf(18f), RowHeight - 2f);
                     if (i == _selectedIndex)
                     {
-                        using (GraphicsPath rp = Glass.RoundedRect(row, 9f))
+                        using (GraphicsPath rp = Glass.RoundedRect(row, Glass.Sf(9f)))
                         using (SolidBrush sb = new SolidBrush(Color.FromArgb(30, 0, 136, 255)))
                             g.FillPath(sb, rp);
                     }
                     else if (i == _hoverIndex)
                     {
-                        using (GraphicsPath rp = Glass.RoundedRect(row, 9f))
+                        using (GraphicsPath rp = Glass.RoundedRect(row, Glass.Sf(9f)))
                         using (SolidBrush hb = new SolidBrush(Glass.IsDark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0)))
                             g.FillPath(hb, rp);
                     }
@@ -2003,14 +2041,14 @@ namespace MiniBossKey
                     bool isTitle = string.Equals(r.Type, "title", StringComparison.OrdinalIgnoreCase);
                     Color badgeBg = isTitle ? Color.FromArgb(34, 175, 82, 222) : Color.FromArgb(28, 0, 136, 255);
                     Color badgeFg = isTitle ? Glass.Purple : Glass.FillBlue;
-                    RectangleF badge = new RectangleF(10f, y + 6f, 40f, 19f);
+                    RectangleF badge = new RectangleF(Glass.Sf(10f), y + Glass.Sf(6f), Glass.Sf(40f), Glass.Sf(19f));
                     Glass.PaintPill(g, badge, badgeBg, badgeFg, isTitle ? "标题" : "进程", Glass.MakeFont(7.6f, FontStyle.Bold), false);
 
                     string text = r.Value;
                     if (!string.IsNullOrEmpty(r.Note) && r.Note.Length <= 14 && r.Note.IndexOf(':') < 0)
                         text = string.Format("{0}  ·  {1}", r.Value, r.Note);
 
-                    Rectangle textRect = new Rectangle(58, y, Width - 96, RowHeight);
+                    Rectangle textRect = new Rectangle(Glass.S(58), y, Width - Glass.S(96), RowHeight);
                     TextRenderer.DrawText(g, text, Font, textRect, Glass.Foreground,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
@@ -2020,11 +2058,11 @@ namespace MiniBossKey
                         RectangleF dr = GetDeleteRect(i);
                         using (SolidBrush db = new SolidBrush(_hoverDelete && i == _hoverIndex ? Color.FromArgb(52, 255, 56, 60) : Color.FromArgb(18, 60, 60, 67)))
                             g.FillEllipse(db, dr);
-                        using (Pen dp = new Pen(_hoverDelete && i == _hoverIndex ? Glass.Destructive : Glass.Muted, 1.4f))
+                        using (Pen dp = new Pen(_hoverDelete && i == _hoverIndex ? Glass.Destructive : Glass.Muted, Glass.Sf(1.4f)))
                         {
-                            float cx = dr.X + dr.Width * 0.5f, cy = dr.Y + dr.Height * 0.5f;
-                            g.DrawLine(dp, cx - 3f, cy - 3f, cx + 3f, cy + 3f);
-                            g.DrawLine(dp, cx + 3f, cy - 3f, cx - 3f, cy + 3f);
+                            float cx = dr.X + dr.Width * 0.5f, cy = dr.Y + dr.Height * 0.5f, cr = Glass.Sf(3f);
+                            g.DrawLine(dp, cx - cr, cy - cr, cx + cr, cy + cr);
+                            g.DrawLine(dp, cx + cr, cy - cr, cx - cr, cy + cr);
                         }
                     }
 
@@ -2032,7 +2070,7 @@ namespace MiniBossKey
                     if (i < _rules.Count - 1)
                     {
                         using (Pen sep = new Pen(Glass.Separator, 0.8f))
-                            g.DrawLine(sep, 58, y + RowHeight - 0.5f, Width - 18, y + RowHeight - 0.5f);
+                            g.DrawLine(sep, Glass.S(58), y + RowHeight - 0.5f, Width - Glass.S(18), y + RowHeight - 0.5f);
                     }
                 }
                 g.ResetClip();
@@ -2042,7 +2080,7 @@ namespace MiniBossKey
             RectangleF thumb = GetThumbRect();
             if (!thumb.IsEmpty)
             {
-                using (GraphicsPath tp = Glass.RoundedRect(thumb, 2f))
+                using (GraphicsPath tp = Glass.RoundedRect(thumb, Glass.Sf(2f)))
                 using (SolidBrush tb = new SolidBrush(_draggingThumb ? Glass.ScrollThumbHover : Glass.ScrollThumb))
                     g.FillPath(tb, tp);
             }
@@ -2056,7 +2094,7 @@ namespace MiniBossKey
         private readonly HashSet<int> _checked = new HashSet<int>();
         private int _scrollOffset;
         private int _hoverIndex = -1;
-        private const int RowHeight = 36;
+        private int RowHeight { get { return Glass.S(36); } }
 
         public GlassWindowPickerList()
         {
@@ -2085,7 +2123,7 @@ namespace MiniBossKey
 
         private int MaxScroll()
         {
-            return Math.Max(0, _wins.Count * RowHeight - (Height - 8));
+            return Math.Max(0, _wins.Count * RowHeight - (Height - Glass.S(8)));
         }
 
         private void ClampScroll()
@@ -2098,7 +2136,7 @@ namespace MiniBossKey
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            _scrollOffset -= Math.Sign(e.Delta) * 32;
+            _scrollOffset -= Math.Sign(e.Delta) * Glass.S(32);
             ClampScroll();
             Invalidate();
         }
@@ -2106,8 +2144,9 @@ namespace MiniBossKey
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            int idx = (e.Y - 4 + _scrollOffset) / RowHeight;
-            if (e.Y < 4 || e.Y > Height - 4 || idx < 0 || idx >= _wins.Count) idx = -1;
+            int pad = Glass.S(4);
+            int idx = (e.Y - pad + _scrollOffset) / RowHeight;
+            if (e.Y < pad || e.Y > Height - pad || idx < 0 || idx >= _wins.Count) idx = -1;
             if (idx != _hoverIndex) { _hoverIndex = idx; Invalidate(); }
         }
 
@@ -2116,8 +2155,9 @@ namespace MiniBossKey
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            int idx = (e.Y - 4 + _scrollOffset) / RowHeight;
-            if (e.Y >= 4 && e.Y <= Height - 4 && idx >= 0 && idx < _wins.Count)
+            int pad = Glass.S(4);
+            int idx = (e.Y - pad + _scrollOffset) / RowHeight;
+            if (e.Y >= pad && e.Y <= Height - pad && idx >= 0 && idx < _wins.Count)
             {
                 if (!_checked.Remove(idx)) _checked.Add(idx);
                 Invalidate();
@@ -2128,52 +2168,54 @@ namespace MiniBossKey
         {
             Graphics g = e.Graphics;
             Glass.SetHighQuality(g);
-            Glass.PaintGlassCard(g, new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f), 15f, true);
+            Glass.PaintGlassCard(g, new RectangleF(1f, 1f, Width - 2.2f, Height - 2.2f), Glass.Sf(15f), true);
 
-            using (GraphicsPath clip = Glass.RoundedRect(new RectangleF(2f, 4f, Width - 4f, Height - 8f), 13f))
+            int pad = Glass.S(4);
+            using (GraphicsPath clip = Glass.RoundedRect(new RectangleF(Glass.Sf(2f), pad, Width - Glass.Sf(4f), Height - pad * 2), Glass.Sf(13f)))
             {
                 g.SetClip(clip);
                 for (int i = 0; i < _wins.Count; i++)
                 {
-                    int y = 4 + i * RowHeight - _scrollOffset;
+                    int y = pad + i * RowHeight - _scrollOffset;
                     if (y + RowHeight < 0 || y > Height) continue;
                     bool isChecked = _checked.Contains(i);
 
                     if (isChecked || i == _hoverIndex)
                     {
-                        using (GraphicsPath rp = Glass.RoundedRect(new RectangleF(5f, y + 2f, Width - 18f, RowHeight - 4f), 9f))
+                        using (GraphicsPath rp = Glass.RoundedRect(new RectangleF(Glass.Sf(5f), y + Glass.Sf(2f), Width - Glass.Sf(18f), RowHeight - Glass.Sf(4f)), Glass.Sf(9f)))
                         using (SolidBrush b = new SolidBrush(isChecked ? Color.FromArgb(30, 0, 136, 255) : (Glass.IsDark ? Color.FromArgb(22, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0))))
                             g.FillPath(b, rp);
                     }
 
                     // Circular iOS checkbox
-                    RectangleF cb = new RectangleF(12f, y + 9f, 18f, 18f);
+                    float cbSize = Glass.Sf(18f);
+                    RectangleF cb = new RectangleF(Glass.Sf(12f), y + Glass.Sf(9f), cbSize, cbSize);
                     if (isChecked)
                     {
                         using (SolidBrush fb = new SolidBrush(Glass.FillBlue)) g.FillEllipse(fb, cb);
-                        using (Pen ck = new Pen(Color.White, 1.8f))
+                        using (Pen ck = new Pen(Color.White, Glass.Sf(1.8f)))
                         {
-                            g.DrawLine(ck, cb.X + 4.5f, cb.Y + 9f, cb.X + 7.5f, cb.Y + 12.2f);
-                            g.DrawLine(ck, cb.X + 7.5f, cb.Y + 12.2f, cb.X + 13.2f, cb.Y + 5.8f);
+                            g.DrawLine(ck, cb.X + Glass.Sf(4.5f), cb.Y + Glass.Sf(9f), cb.X + Glass.Sf(7.5f), cb.Y + Glass.Sf(12.2f));
+                            g.DrawLine(ck, cb.X + Glass.Sf(7.5f), cb.Y + Glass.Sf(12.2f), cb.X + Glass.Sf(13.2f), cb.Y + Glass.Sf(5.8f));
                         }
                     }
                     else
                     {
-                        using (Pen cp = new Pen(Color.FromArgb(90, 60, 60, 67), 1.3f)) g.DrawEllipse(cp, cb);
+                        using (Pen cp = new Pen(Glass.IsDark ? Color.FromArgb(115, 200, 206, 224) : Color.FromArgb(90, 60, 60, 67), Glass.Sf(1.3f))) g.DrawEllipse(cp, cb);
                     }
 
                     WindowInfo w = _wins[i];
                     TextRenderer.DrawText(g, w.ProcessName, Glass.MakeFont(8.4f, FontStyle.Bold),
-                        new Rectangle(38, y + 2, Width - 58, 17), Glass.Foreground,
+                        new Rectangle(Glass.S(38), y + Glass.S(2), Width - Glass.S(58), Glass.S(17)), Glass.Foreground,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                     TextRenderer.DrawText(g, w.Title, Glass.MakeFont(7.7f, FontStyle.Regular),
-                        new Rectangle(38, y + 17, Width - 58, 16), Glass.Muted,
+                        new Rectangle(Glass.S(38), y + Glass.S(17), Width - Glass.S(58), Glass.S(16)), Glass.Muted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
 
                     if (i < _wins.Count - 1)
                     {
                         using (Pen sep = new Pen(Glass.Separator, 0.8f))
-                            g.DrawLine(sep, 38, y + RowHeight - 0.5f, Width - 18, y + RowHeight - 0.5f);
+                            g.DrawLine(sep, Glass.S(38), y + RowHeight - 0.5f, Width - Glass.S(18), y + RowHeight - 0.5f);
                     }
                 }
                 g.ResetClip();
@@ -2182,11 +2224,11 @@ namespace MiniBossKey
             int max = MaxScroll();
             if (max > 0)
             {
-                float trackH = Height - 16f;
+                float trackH = Height - Glass.Sf(16f);
                 float content = _wins.Count * RowHeight;
-                float thumbH = Math.Max(22f, trackH * ((Height - 8f) / content));
-                float thumbY = 8f + (trackH - thumbH) * ((float)_scrollOffset / max);
-                using (GraphicsPath tp = Glass.RoundedRect(new RectangleF(Width - 8f, thumbY, 4f, thumbH), 2f))
+                float thumbH = Math.Max(Glass.Sf(22f), trackH * ((Height - Glass.Sf(8f)) / content));
+                float thumbY = Glass.Sf(8f) + (trackH - thumbH) * ((float)_scrollOffset / max);
+                using (GraphicsPath tp = Glass.RoundedRect(new RectangleF(Width - Glass.Sf(8f), thumbY, Glass.Sf(4f), thumbH), Glass.Sf(2f)))
                 using (SolidBrush tb = new SolidBrush(Glass.ScrollThumb))
                     g.FillPath(tb, tp);
             }
@@ -2814,6 +2856,17 @@ namespace MiniBossKey
             }
         }
 
+        protected void ApplyDpiScale()
+        {
+            if (Glass.DpiScale <= 1.01f) return;
+            ClientSize = new Size(Glass.S(ClientSize.Width), Glass.S(ClientSize.Height));
+            for (int i = 0; i < Controls.Count; i++)
+            {
+                Control c = Controls[i];
+                c.Bounds = new Rectangle(Glass.S(c.Left), Glass.S(c.Top), Glass.S(c.Width), Glass.S(c.Height));
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
@@ -2892,6 +2945,7 @@ namespace MiniBossKey
             btnOk.Click += delegate { CheckPassword(); };
 
             Controls.AddRange(new Control[] { title, btnClose, _txtPwd, _lblHint, btnCancel, btnOk });
+            ApplyDpiScale();
             Shown += delegate { Native.SetForegroundWindow(Handle); _txtPwd.Inner.Focus(); };
         }
 
@@ -2950,6 +3004,7 @@ namespace MiniBossKey
             ok.Click += delegate { Submit(); };
 
             Controls.AddRange(new Control[] { title, btnClose, l1, _p1, l2, _p2, _hint, cancel, ok });
+            ApplyDpiScale();
             Shown += delegate { _p1.Inner.Focus(); };
         }
 
@@ -2995,6 +3050,7 @@ namespace MiniBossKey
             ok.Click += delegate { Submit(); };
 
             Controls.AddRange(new Control[] { title, btnClose, l1, _txtKw, tip, l2, _txtNote, cancel, ok });
+            ApplyDpiScale();
             Shown += delegate { _txtKw.Inner.Focus(); };
         }
 
@@ -3039,6 +3095,7 @@ namespace MiniBossKey
             ok.Click += delegate { CollectSelected(); };
 
             Controls.AddRange(new Control[] { title, btnRefresh, btnClose, _picker, _seg, cancel, ok });
+            ApplyDpiScale();
             _picker.SetWindows(WindowManager.EnumerateVisibleWindows());
         }
 
@@ -3316,6 +3373,9 @@ namespace MiniBossKey
             SelectChoice(_cbDecoy, cfg.DecoyProcess);
             _list.SetRules(_draftRules);
             UpdatePwdLabel();
+            ApplyDpiScale();
+            _statusPillRect = new RectangleF(Glass.Sf(84f), Glass.Sf(13f), Glass.Sf(114f), Glass.Sf(21f));
+            _cardRect = new RectangleF(Glass.Sf(16f), Glass.Sf(224f), Glass.Sf(384f), Glass.Sf(180f));
         }
 
         private static string FormatThemeLabel(string mode)
@@ -3386,15 +3446,15 @@ namespace MiniBossKey
             Glass.PaintPill(g, _statusPillRect, pillBg, pillFg, _ctx.HotkeyStatus, Glass.MakeFont(7.8f, FontStyle.Bold), false);
 
             // Inset grouped frosted settings card
-            Glass.PaintGlassCard(g, _cardRect, 16f, true);
+            Glass.PaintGlassCard(g, _cardRect, Glass.Sf(16f), true);
 
             // Crisp iOS hairline dividers inside the 5-row card
             using (Pen sep = new Pen(Glass.Separator, 0.85f))
             {
                 for (int r = 1; r <= 4; r++)
                 {
-                    float y = _cardRect.Y + r * 36f;
-                    g.DrawLine(sep, _cardRect.X + 14f, y, _cardRect.Right - 14f, y);
+                    float y = _cardRect.Y + Glass.Sf(r * 36f);
+                    g.DrawLine(sep, _cardRect.X + Glass.Sf(14f), y, _cardRect.Right - Glass.Sf(14f), y);
                 }
             }
         }
@@ -3649,6 +3709,7 @@ namespace MiniBossKey
                 lblHeader, btnClose, lblName, lblVer, _lblStatus, _lblNotes,
                 btnGitHub, _btnOpen, _btnCheck
             });
+            ApplyDpiScale();
         }
 
         private void OnActionClick(object sender, EventArgs e)
@@ -3785,22 +3846,23 @@ namespace MiniBossKey
             // Draw app icon nicely
             if (Glass.AppIcon != null)
             {
-                try { g.DrawIcon(Glass.AppIcon, new Rectangle(22, 51, 44, 44)); } catch { }
+                try { g.DrawIcon(Glass.AppIcon, new Rectangle(Glass.S(22), Glass.S(51), Glass.S(44), Glass.S(44))); } catch { }
             }
 
             // Frosted status card
-            Glass.PaintGlassCard(g, new RectangleF(16, 110, 308, 98), 16f, true);
+            Glass.PaintGlassCard(g, new RectangleF(Glass.Sf(16f), Glass.Sf(110f), Glass.Sf(308f), Glass.Sf(98f)), Glass.Sf(16f), true);
 
             // Slim progress bar during download
             if (_progress >= 0)
             {
-                RectangleF barBg = new RectangleF(28, 194, 284, 5);
-                using (GraphicsPath bp = Glass.RoundedRect(barBg, 2.5f))
+                float barX = Glass.Sf(28f), barY = Glass.Sf(194f), barW = Glass.Sf(284f), barH = Glass.Sf(5f);
+                RectangleF barBg = new RectangleF(barX, barY, barW, barH);
+                using (GraphicsPath bp = Glass.RoundedRect(barBg, barH * 0.5f))
                 using (SolidBrush br = new SolidBrush(Color.FromArgb(30, 0, 136, 255)))
                     g.FillPath(br, bp);
-                float fw = Math.Max(6f, 284f * (_progress / 100f));
-                RectangleF barFg = new RectangleF(28, 194, fw, 5);
-                using (GraphicsPath fp = Glass.RoundedRect(barFg, 2.5f))
+                float fw = Math.Max(Glass.Sf(6f), barW * (_progress / 100f));
+                RectangleF barFg = new RectangleF(barX, barY, fw, barH);
+                using (GraphicsPath fp = Glass.RoundedRect(barFg, barH * 0.5f))
                 using (SolidBrush br = new SolidBrush(Glass.FillBlue))
                     g.FillPath(br, fp);
             }
@@ -3815,7 +3877,8 @@ namespace MiniBossKey
         [STAThread]
         static void Main(string[] args)
         {
-            // Omit SetProcessDPIAware so Windows DWM scales the fixed-coordinate Glass UI cleanly at 125%/150%/200% DPI
+            // Enable native DPI awareness; all GlassForm controls and custom paintings scale via Glass.DpiScale
+            Native.SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
